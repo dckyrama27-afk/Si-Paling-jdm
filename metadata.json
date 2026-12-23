@@ -1,0 +1,6 @@
+{
+  "name": "Shuto C1 Midnight",
+  "description": "Game balap 3D malam JDM di jalan tol layang Tokyo bergaya Shuto Expressway C1 dengan 6 mobil legendaris, aspal basah, drift, nitro, dan audio prosedural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
