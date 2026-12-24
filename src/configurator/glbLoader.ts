@@ -107,7 +107,11 @@ function splitStockWingGeometry(
     v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matToRoot);
     v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matToRoot);
 
-    const isWing = (v0.y + v1.y + v2.y) / 3 > 0.865 && (v0.z + v1.z + v2.z) / 3 > 1.78;
+    // Exact GLB measurement: trunk deck maxY=0.839 at z>1.78, wing uprights begin at y>0.842
+    const avgY = (v0.y + v1.y + v2.y) / 3;
+    const avgZ = (v0.z + v1.z + v2.z) / 3;
+    const avgX = Math.abs((v0.x + v1.x + v2.x) / 3);
+    const isWing = avgY > 0.842 && avgZ > 1.785 && avgX < 0.79;
     const pArr = isWing ? wingPos : mainPos;
     const nArr = isWing ? wingNorm : mainNorm;
 
@@ -610,6 +614,8 @@ function buildPermanentRig(rawScene: THREE.Group, initialConfig: BuildConfig): P
     });
 
     aeroRig.setBodyKit(cfg.bodyKit);
+    aeroRig.setHood(cfg.hood);
+    aeroRig.setRoofSpoiler(cfg.roofSpoiler);
     aeroRig.setWing(cfg.wing);
     aeroRig.setExhaust(cfg.exhaust);
     aeroRig.setBanner(cfg.banner);

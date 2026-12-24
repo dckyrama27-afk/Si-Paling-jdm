@@ -1,8 +1,10 @@
 export type CarId = 's15' | 'r34' | 'rx7' | 'r33' | 'eg9' | 'cx7';
-export type BodyKitId = 'stock' | 'street' | 'widebody' | 'track';
+export type BodyKitId = 'stock' | 'street' | 'vertex' | 'widebody' | 'pandem' | 'track';
 export type RimId = 'stock' | 'te37' | 'bbs' | 'meister' | 'turbofan';
 export type WingId = 'stock' | 'wingless' | 'ducktail' | 'gtwing' | 'chassis';
-export type ExhaustId = 'stock' | 'blast' | 'titanium';
+export type HoodId = 'stock' | 'vented' | 'scoop';
+export type RoofSpoilerId = 'none' | 'visor';
+export type ExhaustId = 'stock' | 'blast' | 'dualblast' | 'titanium';
 export type BannerId = 'none' | 'frgarage' | 'midnight';
 export type CameraPresetId = 'hero' | 'fitment' | 'rear' | 'top';
 export type AppMode = 'garage' | 'drive';
@@ -40,6 +42,8 @@ export interface BuildConfig {
   carId: CarId;
   color: string;
   bodyKit: BodyKitId;
+  hood: HoodId;
+  roofSpoiler: RoofSpoilerId;
   rimDesign: RimId;
   wheelColor: string;
   wing: WingId;
@@ -141,23 +145,39 @@ export const BODY_KIT_PARTS: PartSpec<BodyKitId>[] = [
     categoryLabel: 'Bodykit',
     name: 'Street / BN Sports',
     shortLabel: 'Street / BN Sports',
-    description: 'Front lip tebal, side skirt turun & rear apron lebar khas drift 90-an.',
+    description: 'Front lip melengkung tipis, side skirt presisi & rear apron rapat bodi.',
     delta: { power: 2, angle: 6, grip: 6, style: 11 },
+  },
+  {
+    id: 'vertex',
+    categoryLabel: 'Bodykit',
+    name: 'Vertex Ridge',
+    shortLabel: 'Vertex Ridge',
+    description: 'Lip depan berundak dagu aero, side skirt ber-winglet & spats sudut belakang.',
+    delta: { power: 2, angle: 8, grip: 8, style: 13 },
   },
   {
     id: 'widebody',
     categoryLabel: 'Bodykit',
     name: 'Widebody / Rocket Bunny',
     shortLabel: 'Widebody / Rocket Bunny',
-    description: 'Overfender baut melengkung di 4 spatbor, splitter + canard & diffuser bersirip.',
+    description: 'Overfender baut pas radius asli, splitter + canard aman lampu & diffuser.',
     delta: { power: 4, angle: 10, grip: 12, style: 16 },
+  },
+  {
+    id: 'pandem',
+    categoryLabel: 'Bodykit',
+    name: 'Pandem / Street Boss',
+    shortLabel: 'Pandem / Street Boss',
+    description: 'Overfender GT ekstra lebar berventilasi, double splitter & diffuser kotak.',
+    delta: { power: 4, angle: 11, grip: 14, style: 18 },
   },
   {
     id: 'track',
     categoryLabel: 'Bodykit',
     name: 'Track / Time Attack',
     shortLabel: 'Track / Time Attack',
-    description: 'Splitter ekstra panjang + rod baja, skirt karbon flat ber-endplate & diffuser besar.',
+    description: 'Splitter karbon panjang + rod baja presisi, skirt flat endplate & diffuser 6-sirip.',
     delta: { power: 3, angle: 8, grip: 16, style: 15 },
   },
 ];
@@ -248,28 +268,82 @@ export const WING_PARTS: PartSpec<WingId>[] = [
   },
 ];
 
+export const HOOD_PARTS: PartSpec<HoodId>[] = [
+  {
+    id: 'stock',
+    categoryLabel: 'Kap Mesin',
+    name: 'Stock Hood',
+    shortLabel: 'Stock',
+    description: 'Kap mesin standar S15.',
+    delta: { power: 0, angle: 0, grip: 0, style: 0 },
+  },
+  {
+    id: 'vented',
+    categoryLabel: 'Kap Mesin',
+    name: 'Vented Carbon',
+    shortLabel: 'Vented Carbon',
+    description: 'Kisi pembuangan panas karbon mengikuti sudut asli kap S15.',
+    delta: { power: 3, angle: 2, grip: 3, style: 9 },
+  },
+  {
+    id: 'scoop',
+    categoryLabel: 'Kap Mesin',
+    name: 'GT Intake Scoop',
+    shortLabel: 'GT Scoop',
+    description: 'Air scoop turbo karbon rapat permukaan kap depan.',
+    delta: { power: 5, angle: 2, grip: 2, style: 10 },
+  },
+];
+
+export const ROOF_SPOILER_PARTS: PartSpec<RoofSpoilerId>[] = [
+  {
+    id: 'none',
+    categoryLabel: 'Roof Spoiler',
+    name: 'Clean Roof',
+    shortLabel: 'Polos',
+    description: 'Atap belakang polos bersih.',
+    delta: { power: 0, angle: 0, grip: 0, style: 0 },
+  },
+  {
+    id: 'visor',
+    categoryLabel: 'Roof Spoiler',
+    name: 'Rear Window Visor',
+    shortLabel: 'Visor Atap',
+    description: 'Roof spoiler melengkung presisi di tepi atas kaca belakang.',
+    delta: { power: 0, angle: 2, grip: 4, style: 8 },
+  },
+];
+
 export const EXHAUST_PARTS: PartSpec<ExhaustId>[] = [
   {
     id: 'stock',
     categoryLabel: 'Knalpot',
     name: 'Stock',
     shortLabel: 'Stock',
-    description: 'Tanpa pipa tambahan.',
+    description: 'Knalpot bawaan model S15.',
     delta: { power: 0, angle: 0, grip: 0, style: 0 },
   },
   {
     id: 'blast',
     categoryLabel: 'Knalpot',
     name: 'Single Blast Pipe',
-    shortLabel: 'Single Blast Pipe',
-    description: 'Pipa drift tunggal panjang miring ke atas.',
+    shortLabel: 'Single Blast',
+    description: 'Pipa drift tunggal di lubang kiri bumper.',
     delta: { power: 6, angle: 3, grip: 0, style: 11 },
+  },
+  {
+    id: 'dualblast',
+    categoryLabel: 'Knalpot',
+    name: 'Dual Blast Pipe',
+    shortLabel: 'Dual Blast',
+    description: 'Sepasang pipa drift kembar pas di dua lubang knalpot S15.',
+    delta: { power: 8, angle: 4, grip: 0, style: 14 },
   },
   {
     id: 'titanium',
     categoryLabel: 'Knalpot',
     name: 'Titanium Burnt Tip',
-    shortLabel: 'Titanium Burnt Tip',
+    shortLabel: 'Titanium Tip',
     description: 'Muffler besar ujung biru-ungu bakar.',
     delta: { power: 7, angle: 2, grip: 0, style: 13 },
   },

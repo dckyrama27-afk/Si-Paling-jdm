@@ -1,16 +1,47 @@
 import * as THREE from 'three';
 import { getToonGradientMap, getTwoBandGradientMap } from './toon';
-import type { BannerId, BodyKitId, ExhaustId, WingId } from './types';
+import type {
+  BannerId,
+  BodyKitId,
+  ExhaustId,
+  HoodId,
+  RoofSpoilerId,
+  WingId,
+} from './types';
 
 export interface AeroPartsRig {
   group: THREE.Group;
   setBodyKit: (kit: BodyKitId) => void;
+  setHood: (hood: HoodId) => void;
+  setRoofSpoiler: (roof: RoofSpoilerId) => void;
   setWing: (wing: WingId) => void;
   setExhaust: (exhaust: ExhaustId) => void;
   setBanner: (banner: BannerId) => void;
   getExhaustTips: (exhaust: ExhaustId) => THREE.Vector3[];
   dispose: () => void;
 }
+
+// Measured Silvia S15 GLB constants (scaleFactor = 1.76, facing -Z)
+const S15 = {
+  frontAxleZ: -1.236,
+  rearAxleZ: 1.14,
+  hubY: 0.308,
+  frontInnerArchR: 0.352, // measured mesh_0 innerArchR = 0.349
+  rearInnerArchR: 0.322,  // measured mesh_0 innerArchR = 0.317
+  frontAnchorX: 0.800,    // panel x = 0.852 (embedded 0.052m flush)
+  rearAnchorX: 0.798,     // panel x = 0.855 (embedded 0.057m flush)
+  skirtStartZ: -0.84,     // clear arch-to-arch bay
+  skirtEndZ: 0.78,
+  skirtLen: 1.62,
+  skirtCenterZ: -0.030,
+  skirtOuterX: 0.842,     // measured rocker sill x = 0.833..0.861
+  rearApronBaseY: 0.112,  // tucks cleanly into bumper bottom (0.110..0.161)
+  rearApronHeight: 0.062,
+  exhaustX: 0.42,         // exact mesh_5 dual bumper cutouts (±0.42)
+  exhaustY: 0.215,        // cutout y = [0.171, 0.299]
+  exhaustCutoutMaxZ: 2.142,
+  hoodSlopePitch: -0.158, // raises +Z toward cabin, lowers -Z toward nose (~9°)
+} as const;
 
 function createBurntTitaniumTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -20,7 +51,7 @@ function createBurntTitaniumTexture(): THREE.CanvasTexture {
   const grad = ctx.createLinearGradient(0, 0, 0, 128);
   grad.addColorStop(0.0, '#1e40af');
   grad.addColorStop(0.28, '#3b82f6');
-  grad.addColorStop(0.50, '#7c3aed');
+  grad.addColorStop(0.5, '#7c3aed');
   grad.addColorStop(0.72, '#d99b38');
   grad.addColorStop(1.0, '#9aa3af');
   ctx.fillStyle = grad;
@@ -80,8 +111,13 @@ function createSunstripTexture(variant: Exclude<BannerId, 'none'>): THREE.Canvas
   return tex;
 }
 
+/**
+ * Curved windshield sunstrip fitted strictly to measured `mesh_15` glass profile:
+ * z=-0.25 -> centerY=1.106, edgeY=1.014, maxX=0.664
+ * z=-0.35 -> maxX=0.694, edgeY=0.989
+ */
 function buildCurvedSunstripGeometry(): THREE.BufferGeometry {
-  const segX = 16;
+  const segX = 18;
   const segY = 2;
   const geo = new THREE.BufferGeometry();
   const positions: number[] = [];
@@ -90,17 +126,17 @@ function buildCurvedSunstripGeometry(): THREE.BufferGeometry {
 
   for (let iy = 0; iy <= segY; iy++) {
     const v = iy / segY;
-    const halfWidth = THREE.MathUtils.lerp(0.495, 0.545, v);
-    const centerY = THREE.MathUtils.lerp(1.106, 1.038, v);
-    const centerZ = THREE.MathUtils.lerp(-0.292, -0.415, v);
+    const halfWidth = THREE.MathUtils.lerp(0.56, 0.61, v);
+    const centerY = THREE.MathUtils.lerp(1.114, 1.042, v);
+    const centerZ = THREE.MathUtils.lerp(-0.255, -0.390, v);
 
     for (let ix = 0; ix <= segX; ix++) {
       const u = ix / segX;
       const nx = u * 2 - 1;
       const x = nx * halfWidth;
-      const curveZ = nx * nx * 0.145;
-      const dropY = nx * nx * -0.015;
-      positions.push(x, centerY + dropY + 0.008, centerZ + curveZ - 0.014);
+      const curveZ = nx * nx * 0.125;
+      const dropY = nx * nx * -0.092;
+      positions.push(x, centerY + dropY + 0.006, centerZ + curveZ - 0.011);
       uvs.push(1 - u, 1 - v);
     }
   }
@@ -122,6 +158,59 @@ function buildCurvedSunstripGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Curved roof spoiler fitted to measured `mesh_0` rear roof trailing edge:
+ * |x|=0 -> z=0.859, y=1.138; |x|=0.42 -> z=0.868, y=1.103; |x|=0.50 -> z=0.890, y=1.092
+ */
+function buildRoofVisorGeometry(): THREE.BufferGeometry {
+  const segX = 18;
+  const halfW = 0.51;
+  const depth = 0.145;
+  const thick = 0.022;
+
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  // 4 cross-section vertices per column: top-front, top-rear, bot-rear, bot-front
+  for (let i = 0; i <= segX; i++) {
+    const nx = (i / segX) * 2 - 1;
+    const x = nx * halfW;
+    const baseZ = 0.858 + nx * nx * 0.032;
+    const baseY = 1.138 - nx * nx * 0.046;
+    const kick = (1 - Math.abs(nx) * 0.25) * 0.026;
+
+    // 0: top-front (tucked flush into roof edge)
+    positions.push(x, baseY + 0.006, baseZ - 0.03);
+    // 1: top-rear (kicked lip extending behind roof)
+    positions.push(x, baseY + kick, baseZ + depth);
+    // 2: bot-rear
+    positions.push(x, baseY + kick - thick, baseZ + depth - 0.008);
+    // 3: bot-front
+    positions.push(x, baseY - 0.012, baseZ - 0.03);
+  }
+
+  for (let i = 0; i < segX; i++) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    // Top, Rear, Bottom, Front faces
+    indices.push(a + 0, b + 0, a + 1, b + 0, b + 1, a + 1);
+    indices.push(a + 1, b + 1, a + 2, b + 1, b + 2, a + 2);
+    indices.push(a + 2, b + 2, a + 3, b + 2, b + 3, a + 3);
+    indices.push(a + 3, b + 3, a + 0, b + 3, b + 0, a + 0);
+  }
+
+  // Side caps
+  indices.push(0, 1, 2, 0, 2, 3);
+  const last = segX * 4;
+  indices.push(last + 0, last + 2, last + 1, last + 0, last + 3, last + 2);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function addCrispOutline(
   mesh: THREE.Mesh,
   outlineMat: THREE.LineBasicMaterial,
@@ -136,10 +225,6 @@ function addCrispOutline(
   return mesh;
 }
 
-/**
- * Builds a cylinder connecting EXACT 3D points `pStart` and `pEnd`
- * so splitter support rods NEVER float or miss either surface!
- */
 function buildAnchoredRod(
   pStart: THREE.Vector3,
   pEnd: THREE.Vector3,
@@ -160,11 +245,6 @@ function buildAnchoredRod(
   return mesh;
 }
 
-/**
- * Builds a smooth curved front-bumper contoured lip / splitter strictly derived
- * from the measured `mesh_0` bumper curve in local body coordinates.
- * Note: front of car is `-Z` (`minZ`).
- */
 function buildContouredFrontBlade(
   minZ: number,
   halfWidth: number,
@@ -176,14 +256,11 @@ function buildContouredFrontBlade(
   ownedGeos: Set<THREE.BufferGeometry>
 ): THREE.Mesh {
   const shape = new THREE.Shape();
-  // Rear tucked edge safely INSIDE under the bumper (-Z is forward!)
   const innerBackZ = minZ + 0.34;
-  // Front edge curves gracefully matching Silvia S15 bumper contour
   const tipZ = minZ - protrusion;
-  const cornerZ = minZ + 0.16 - protrusion * 0.45;
+  const cornerZ = minZ + 0.17 - protrusion * 0.45;
   const hw = halfWidth;
 
-  // Shape is in (x, y) then rotated X(+90°) so shape.y -> +Z
   shape.moveTo(-hw * 0.94, innerBackZ);
   shape.lineTo(hw * 0.94, innerBackZ);
   shape.lineTo(hw, cornerZ);
@@ -196,7 +273,6 @@ function buildContouredFrontBlade(
     bevelEnabled: false,
     curveSegments: 16,
   });
-  // Extrude goes along +Z -> rotateX(PI/2) puts shape X on X, shape Y on Z, depth on -Y!
   geo.rotateX(Math.PI * 0.5);
   geo.translate(0, bottomY + thickness, 0);
   ownedGeos.add(geo);
@@ -208,9 +284,6 @@ function buildContouredFrontBlade(
   return mesh;
 }
 
-/**
- * Builds a smooth curved rear bumper apron hugging directly beneath the rear contour (`maxZ`).
- */
 function buildContouredRearApron(
   maxZ: number,
   halfWidth: number,
@@ -222,16 +295,16 @@ function buildContouredRearApron(
   ownedGeos: Set<THREE.BufferGeometry>
 ): THREE.Mesh {
   const shape = new THREE.Shape();
-  const innerZ = maxZ - 0.30;
-  const backTipZ = maxZ - 0.05 + protrusion;
-  const cornerZ = maxZ - 0.18 + protrusion * 0.3;
+  const innerZ = maxZ - 0.32;
+  const backTipZ = maxZ - 0.06 + protrusion;
+  const cornerZ = maxZ - 0.21 + protrusion * 0.35;
   const hw = halfWidth;
 
   shape.moveTo(-hw * 0.96, innerZ);
   shape.lineTo(hw * 0.96, innerZ);
   shape.lineTo(hw, cornerZ);
-  shape.quadraticCurveTo(hw * 0.55, backTipZ, 0, backTipZ);
-  shape.quadraticCurveTo(-hw * 0.55, backTipZ, -hw, cornerZ);
+  shape.quadraticCurveTo(hw * 0.56, backTipZ, 0, backTipZ);
+  shape.quadraticCurveTo(-hw * 0.56, backTipZ, -hw, cornerZ);
   shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -251,31 +324,38 @@ function buildContouredRearApron(
 }
 
 /**
- * Builds sculpted Rocket Bunny widebody overfender arch tightly embedded into the
- * actual fender surface (`minX` / `maxX`) so ZERO air gap ever appears!
+ * Flush riveted overfender using exact measured per-axle radii (front 0.352 / rear 0.322).
  */
 function buildFlushOverfender(
   side: -1 | 1,
   axleZ: number,
   anchorX: number,
+  rInner: number,
+  archWidth: number,
   flareDepth: number,
   bodyPaintMat: THREE.MeshToonMaterial,
   rivetMat: THREE.Material,
   outlineMat: THREE.LineBasicMaterial,
-  ownedGeos: Set<THREE.BufferGeometry>
+  ownedGeos: Set<THREE.BufferGeometry>,
+  boxyGT = false
 ): THREE.Group {
   const g = new THREE.Group();
-  const rInner = 0.338;
-  const rOuter = 0.422;
-  const startA = -0.06;
-  const endA = Math.PI + 0.06;
+  const rOuter = rInner + archWidth;
+  const startA = boxyGT ? -0.10 : -0.05;
+  const endA = boxyGT ? Math.PI + 0.10 : Math.PI + 0.05;
 
   const shape = new THREE.Shape();
-  const segs = 16;
+  const segs = 18;
   for (let i = 0; i <= segs; i++) {
     const a = THREE.MathUtils.lerp(startA, endA, i / segs);
-    const px = Math.cos(a) * rOuter;
-    const py = Math.sin(a) * rOuter;
+    let r = rOuter;
+    if (boxyGT) {
+      // Flattened squared GT crown with crisp shoulder
+      const shoulder = Math.pow(Math.abs(Math.sin(a * 2)), 0.7) * 0.018;
+      r = rOuter + shoulder;
+    }
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
     if (i === 0) shape.moveTo(px, py);
     else shape.lineTo(px, py);
   }
@@ -288,8 +368,8 @@ function buildFlushOverfender(
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: flareDepth,
     bevelEnabled: true,
-    bevelThickness: 0.014,
-    bevelSize: 0.010,
+    bevelThickness: boxyGT ? 0.018 : 0.014,
+    bevelSize: boxyGT ? 0.014 : 0.010,
     bevelSegments: 2,
     curveSegments: 12,
   });
@@ -297,23 +377,23 @@ function buildFlushOverfender(
   ownedGeos.add(geo);
 
   const mesh = new THREE.Mesh(geo, bodyPaintMat);
-  // Start embedded 0.045 inside the real fender so zero floating seam!
-  mesh.position.set(side * anchorX, 0.305, axleZ);
+  mesh.position.set(side * anchorX, S15.hubY, axleZ);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   addCrispOutline(mesh, outlineMat, ownedGeos, 30);
   g.add(mesh);
 
-  // Subtle dark rivet bolts along outer lip
-  const rivetGeo = new THREE.SphereGeometry(0.01, 6, 5);
+  // Dark rivet bolts along outer lip
+  const rivetGeo = new THREE.SphereGeometry(0.0095, 6, 5);
   ownedGeos.add(rivetGeo);
-  for (let i = 1; i < 8; i++) {
-    const a = THREE.MathUtils.lerp(0.22, Math.PI - 0.22, i / 8);
-    const r = (rOuter + rInner) * 0.5 + 0.02;
+  const rivetCount = boxyGT ? 9 : 7;
+  for (let i = 1; i <= rivetCount; i++) {
+    const a = THREE.MathUtils.lerp(0.20, Math.PI - 0.20, i / (rivetCount + 1));
+    const r = (rOuter + rInner) * 0.5 + 0.022;
     const rivet = new THREE.Mesh(rivetGeo, rivetMat);
     rivet.position.set(
-      side * (anchorX + flareDepth + 0.012),
-      0.305 + Math.sin(a) * r,
+      side * (anchorX + flareDepth + (boxyGT ? 0.016 : 0.012)),
+      S15.hubY + Math.sin(a) * r,
       axleZ + Math.cos(a) * r
     );
     g.add(rivet);
@@ -323,8 +403,8 @@ function buildFlushOverfender(
 }
 
 /**
- * Full procedural FR Legends bodykits, wings, exhausts & sunstrip rig
- * mathematically fitted to the real `Box3().setFromObject(mesh_0)` dimensions!
+ * Full procedural Si Paling JDM bodykits, hoods, roof spoiler, wings, exhausts & sunstrip rig
+ * mathematically fitted to the analyzed Silvia S15 `.glb` geometry.
  */
 export function buildProceduralPartsRig(
   bodyBox: THREE.Box3,
@@ -334,14 +414,12 @@ export function buildProceduralPartsRig(
   const group = new THREE.Group();
   group.name = 'proceduralAeroParts';
 
-  // Exact measured mesh_0 boundaries in carBodyGroup local coordinates
   const minX = bodyBox.min.x; // ~ -0.894
   const maxX = bodyBox.max.x; // ~ +0.894
-  const minY = bodyBox.min.y; // ~ +0.068
+  const minY = bodyBox.min.y; // ~ +0.067
   const minZ = bodyBox.min.z; // ~ -2.200 (FRONT)
   const maxZ = bodyBox.max.z; // ~ +2.200 (REAR)
   const halfW = (maxX - minX) * 0.5;
-  const sideRockerX = halfW * 0.955; // ~ 0.854 actual sill plane!
 
   const grad3 = getToonGradientMap();
   const grad2 = getTwoBandGradientMap();
@@ -375,13 +453,13 @@ export function buildProceduralPartsRig(
     return mesh;
   };
 
-  // Helper: flush bumper corner canards that penetrate 0.03 INSIDE the real bumper corner!
-  const addEmbeddedCanards = (target: THREE.Group) => {
+  // Canards placed STRICTLY below measured headlights (headlight bottom = y 0.334!)
+  const addEmbeddedCanards = (target: THREE.Group, scale = 1.0) => {
     const cShape = new THREE.Shape();
-    cShape.moveTo(-0.04, 0);     // inner edge embedded inside bumper corner!
-    cShape.lineTo(0.085, 0.012); // outer fin edge
-    cShape.lineTo(0.068, 0.16);
-    cShape.lineTo(-0.04, 0.19);  // rear embedded edge
+    cShape.moveTo(-0.045, 0);
+    cShape.lineTo(0.082 * scale, 0.012);
+    cShape.lineTo(0.064 * scale, 0.145 * scale);
+    cShape.lineTo(-0.045, 0.175 * scale);
     cShape.closePath();
 
     const cGeo = new THREE.ExtrudeGeometry(cShape, { depth: 0.013, bevelEnabled: false });
@@ -389,19 +467,19 @@ export function buildProceduralPartsRig(
     ownedGeometries.add(cGeo);
 
     for (const side of [-1, 1] as const) {
-      // Lower canard anchored straight into bumper corner (measured: x≈0.74, y≈0.21, z≈-1.99)
+      // Lower canard (y = 0.17) anchored inside bumper corner
       const cLow = new THREE.Mesh(cGeo, carbonMat);
       cLow.scale.x = side;
-      cLow.position.set(side * 0.72, 0.21, minZ + 0.17);
+      cLow.position.set(side * 0.725, 0.17, minZ + 0.19);
       cLow.rotation.y = side * -0.44;
       cLow.rotation.z = side * -0.14;
       addCrispOutline(cLow, outlineMat, ownedGeometries, 22);
       target.add(cLow);
 
-      // Upper canard anchored straight into bumper corner (measured: x≈0.74, y≈0.34, z≈-2.00)
+      // Upper canard (y = 0.27 — safely 6.4cm clear below headlight bottom 0.334!)
       const cHigh = new THREE.Mesh(cGeo, carbonMat);
-      cHigh.scale.set(side * 0.85, 1, 0.9);
-      cHigh.position.set(side * 0.73, 0.34, minZ + 0.18);
+      cHigh.scale.set(side * 0.86, 1, 0.88);
+      cHigh.position.set(side * 0.735, 0.27, minZ + 0.205);
       cHigh.rotation.y = side * -0.42;
       cHigh.rotation.z = side * -0.18;
       addCrispOutline(cHigh, outlineMat, ownedGeometries, 22);
@@ -409,96 +487,231 @@ export function buildProceduralPartsRig(
     }
   };
 
-  // Helper: tucked rear under-bumper diffuser (never sticks out wildly!)
-  const addRearDiffuser = (target: THREE.Group, width: number, depth: number, tallFins: boolean) => {
+  // Tucked rear under-bumper diffuser leaving clear space for ±0.42 exhaust cutouts
+  const addRearDiffuser = (
+    target: THREE.Group,
+    width: number,
+    depth: number,
+    finCount: number,
+    tallFins: boolean,
+    boxedSides = false
+  ) => {
     const tray = trackMesh(new THREE.BoxGeometry(width, 0.022, depth), aeroTrimMat, 24);
-    tray.position.set(0, minY + 0.048, maxZ - 0.06 - depth * 0.35);
+    tray.position.set(0, minY + 0.056, maxZ - 0.08 - depth * 0.35);
     tray.rotation.x = -0.10;
     target.add(tray);
 
-    const finH = tallFins ? 0.10 : 0.068;
+    const finH = tallFins ? 0.095 : 0.068;
     const finShape = new THREE.Shape();
     finShape.moveTo(0, 0);
-    finShape.lineTo(depth - 0.04, -0.014);
+    finShape.lineTo(depth - 0.04, -0.012);
     finShape.lineTo(depth - 0.04, finH);
-    finShape.lineTo(0, finH * 0.78);
+    finShape.lineTo(0, finH * 0.76);
     finShape.closePath();
-    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.018, bevelEnabled: false });
+    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.017, bevelEnabled: false });
     finGeo.rotateY(-Math.PI * 0.5);
     ownedGeometries.add(finGeo);
 
-    const count = tallFins ? 6 : 5;
-    for (let i = 0; i < count; i++) {
-      const fx = THREE.MathUtils.lerp(-width * 0.42, width * 0.42, i / (count - 1));
+    for (let i = 0; i < finCount; i++) {
+      const fx = THREE.MathUtils.lerp(-width * 0.43, width * 0.43, i / (finCount - 1));
+      // Leave measured ±0.42 exhaust cutout lanes completely unobstructed
+      if (Math.abs(Math.abs(fx) - S15.exhaustX) < 0.082) continue;
       const fin = new THREE.Mesh(finGeo, carbonMat);
-      fin.position.set(fx + 0.009, minY + 0.024, maxZ - depth + 0.02);
+      fin.position.set(fx + 0.0085, minY + 0.032, maxZ - depth + 0.02);
       fin.castShadow = true;
       addCrispOutline(fin, outlineMat, ownedGeometries, 22);
       target.add(fin);
     }
+
+    if (boxedSides) {
+      for (const side of [-1, 1] as const) {
+        const wall = trackMesh(new THREE.BoxGeometry(0.022, 0.115, depth + 0.02), carbonMat, 24);
+        wall.position.set(side * (width * 0.5 + 0.006), minY + 0.085, maxZ - 0.07 - depth * 0.36);
+        target.add(wall);
+      }
+    }
+  };
+
+  // Helper: symmetric contoured rear corner spats wrapping rear bumper (z = 1.80..2.10)
+  const addRearCornerSpats = (target: THREE.Group, mat: THREE.Material, height = 0.072, flare = 0.036) => {
+    for (const side of [-1, 1] as const) {
+      const innerX = side * 0.56;
+      const outerFrontX = side * (0.855 + flare);
+      const outerRearX = side * (0.80 + flare * 0.7);
+      const shape = new THREE.Shape();
+      // Shape in (x, z) rotated X(+PI/2) so shape.y -> +Z, extrude depth -> -Y
+      if (side > 0) {
+        shape.moveTo(innerX, 1.98);
+        shape.lineTo(innerX, 2.115);
+        shape.lineTo(outerRearX, 2.04);
+        shape.lineTo(outerFrontX, 1.81);
+        shape.lineTo(side * 0.76, 1.79);
+      } else {
+        shape.moveTo(innerX, 1.98);
+        shape.lineTo(side * 0.76, 1.79);
+        shape.lineTo(outerFrontX, 1.81);
+        shape.lineTo(outerRearX, 2.04);
+        shape.lineTo(innerX, 2.115);
+      }
+      shape.closePath();
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: height,
+        bevelEnabled: true,
+        bevelThickness: 0.005,
+        bevelSize: 0.005,
+        bevelSegments: 1,
+      });
+      geo.rotateX(Math.PI * 0.5);
+      geo.translate(0, S15.rearApronBaseY + height + 0.004, 0);
+      ownedGeometries.add(geo);
+
+      const spat = new THREE.Mesh(geo, mat);
+      spat.castShadow = true;
+      spat.receiveShadow = true;
+      addCrispOutline(spat, outlineMat, ownedGeometries, 24);
+      target.add(spat);
+    }
   };
 
   // ------------------------------------------------------------------
-  // 1. BODYKIT: STREET / BN SPORTS (sleek, thin, contoured — ZERO blocky overhangs!)
+  // 1. BODYKIT: STREET / BN SPORTS
   // ------------------------------------------------------------------
   const streetKit = new THREE.Group();
   streetKit.name = 'kitStreetBnSports';
 
-  // Thin contoured front lip: extends only 0.038 beyond minZ, sits flush at minY + 0.005!
   streetKit.add(
-    buildContouredFrontBlade(minZ, halfW * 0.91, 0.038, 0.048, minY + 0.005, bodyPaintMat, outlineMat, ownedGeometries)
+    buildContouredFrontBlade(minZ, halfW * 0.91, 0.038, 0.048, minY + 0.006, bodyPaintMat, outlineMat, ownedGeometries)
   );
-
-  // Thin flush side skirts snugly hugging the rocker sill between wheel arches
   for (const side of [-1, 1] as const) {
-    const skirt = trackMesh(new THREE.BoxGeometry(0.068, 0.046, 1.66), bodyPaintMat, 26);
-    skirt.position.set(side * (sideRockerX - 0.012), minY + 0.022, -0.048);
+    const skirt = trackMesh(new THREE.BoxGeometry(0.064, 0.046, S15.skirtLen), bodyPaintMat, 26);
+    skirt.position.set(side * (S15.skirtOuterX - 0.008), minY + 0.024, S15.skirtCenterZ);
     streetKit.add(skirt);
 
-    const trimLine = trackMesh(new THREE.BoxGeometry(0.016, 0.018, 1.54), aeroTrimMat, 28);
-    trimLine.position.set(side * (sideRockerX + 0.022), minY + 0.008, -0.048);
+    const trimLine = trackMesh(new THREE.BoxGeometry(0.016, 0.016, S15.skirtLen - 0.08), aeroTrimMat, 28);
+    trimLine.position.set(side * (S15.skirtOuterX + 0.024), minY + 0.009, S15.skirtCenterZ);
     streetKit.add(trimLine);
   }
-
-  // Thin contoured rear bumper apron (extends only 0.03 beyond rear contour!)
   streetKit.add(
-    buildContouredRearApron(maxZ, halfW * 0.93, 0.03, 0.056, minY + 0.038, bodyPaintMat, outlineMat, ownedGeometries)
+    buildContouredRearApron(maxZ, halfW * 0.92, 0.030, S15.rearApronHeight, S15.rearApronBaseY, bodyPaintMat, outlineMat, ownedGeometries)
   );
   group.add(streetKit);
 
   // ------------------------------------------------------------------
-  // 2. BODYKIT: WIDEBODY / ROCKET BUNNY (flush riveted fenders + embedded canards)
+  // 2. BODYKIT: VERTEX RIDGE (stepped lip + winglet skirts + rear corner spats)
+  // ------------------------------------------------------------------
+  const vertexKit = new THREE.Group();
+  vertexKit.name = 'kitVertexRidge';
+
+  // Upper body-colored aero chin + lower stepped carbon lip
+  vertexKit.add(
+    buildContouredFrontBlade(minZ, halfW * 0.92, 0.042, 0.052, minY + 0.028, bodyPaintMat, outlineMat, ownedGeometries)
+  );
+  vertexKit.add(
+    buildContouredFrontBlade(minZ, halfW * 0.945, 0.072, 0.024, minY + 0.004, aeroTrimMat, outlineMat, ownedGeometries)
+  );
+
+  // Sculpted side skirts with crisp rear vertical winglets inside clear bay
+  for (const side of [-1, 1] as const) {
+    const vSkirt = trackMesh(new THREE.BoxGeometry(0.078, 0.050, S15.skirtLen), bodyPaintMat, 26);
+    vSkirt.position.set(side * (S15.skirtOuterX + 0.002), minY + 0.024, S15.skirtCenterZ);
+    vertexKit.add(vSkirt);
+
+    const vBlade = trackMesh(new THREE.BoxGeometry(0.048, 0.016, S15.skirtLen), aeroTrimMat, 26);
+    vBlade.position.set(side * (S15.skirtOuterX + 0.038), minY + 0.007, S15.skirtCenterZ);
+    vertexKit.add(vBlade);
+
+    // Sleek winglet just ahead of rear arch
+    const winglet = trackMesh(new THREE.BoxGeometry(0.018, 0.095, 0.14), bodyPaintMat, 22);
+    winglet.position.set(side * (S15.skirtOuterX + 0.055), minY + 0.052, S15.skirtEndZ - 0.08);
+    winglet.rotation.x = -0.18;
+    vertexKit.add(winglet);
+  }
+
+  vertexKit.add(
+    buildContouredRearApron(maxZ, halfW * 0.93, 0.036, S15.rearApronHeight, S15.rearApronBaseY, bodyPaintMat, outlineMat, ownedGeometries)
+  );
+  addRearCornerSpats(vertexKit, bodyPaintMat, 0.068, 0.028);
+  group.add(vertexKit);
+
+  // ------------------------------------------------------------------
+  // 3. BODYKIT: WIDEBODY / ROCKET BUNNY (exact per-axle arch radii!)
   // ------------------------------------------------------------------
   const widebodyKit = new THREE.Group();
   widebodyKit.name = 'kitWidebodyRocketBunny';
 
-  // Overfenders embedded safely INSIDE real fender panel (anchorX = 0.785 vs panel surface ~0.83)
-  widebodyKit.add(buildFlushOverfender(-1, -1.236, 0.785, 0.088, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
-  widebodyKit.add(buildFlushOverfender(1, -1.236, 0.785, 0.088, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
-  widebodyKit.add(buildFlushOverfender(-1, 1.140, 0.790, 0.098, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
-  widebodyKit.add(buildFlushOverfender(1, 1.140, 0.790, 0.098, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
+  widebodyKit.add(buildFlushOverfender(-1, S15.frontAxleZ, S15.frontAnchorX, S15.frontInnerArchR, 0.082, 0.086, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
+  widebodyKit.add(buildFlushOverfender(1, S15.frontAxleZ, S15.frontAnchorX, S15.frontInnerArchR, 0.082, 0.086, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
+  widebodyKit.add(buildFlushOverfender(-1, S15.rearAxleZ, S15.rearAnchorX, S15.rearInnerArchR, 0.092, 0.098, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
+  widebodyKit.add(buildFlushOverfender(1, S15.rearAxleZ, S15.rearAnchorX, S15.rearInnerArchR, 0.092, 0.098, bodyPaintMat, rivetMat, outlineMat, ownedGeometries));
 
-  // Flush wide side skirt bridging front & rear flares
   for (const side of [-1, 1] as const) {
-    const wbSkirt = trackMesh(new THREE.BoxGeometry(0.082, 0.044, 1.60), bodyPaintMat, 26);
-    wbSkirt.position.set(side * (sideRockerX - 0.005), minY + 0.02, -0.048);
+    const wbSkirt = trackMesh(new THREE.BoxGeometry(0.084, 0.044, S15.skirtLen), bodyPaintMat, 26);
+    wbSkirt.position.set(side * (S15.skirtOuterX + 0.002), minY + 0.022, S15.skirtCenterZ);
     widebodyKit.add(wbSkirt);
 
-    const wbLip = trackMesh(new THREE.BoxGeometry(0.055, 0.016, 1.64), carbonMat, 26);
-    wbLip.position.set(side * (sideRockerX + 0.032), minY + 0.004, -0.048);
+    const wbLip = trackMesh(new THREE.BoxGeometry(0.056, 0.016, S15.skirtLen), carbonMat, 26);
+    wbLip.position.set(side * (S15.skirtOuterX + 0.038), minY + 0.005, S15.skirtCenterZ);
     widebodyKit.add(wbLip);
   }
 
-  // Contoured carbon front splitter + bumper-embedded canards + rear diffuser
   widebodyKit.add(
-    buildContouredFrontBlade(minZ, halfW * 0.94, 0.08, 0.022, minY - 0.002, carbonMat, outlineMat, ownedGeometries)
+    buildContouredFrontBlade(minZ, halfW * 0.94, 0.080, 0.022, minY - 0.002, carbonMat, outlineMat, ownedGeometries)
   );
-  addEmbeddedCanards(widebodyKit);
-  addRearDiffuser(widebodyKit, 1.24, 0.28, false);
+  addEmbeddedCanards(widebodyKit, 1.0);
+  addRearDiffuser(widebodyKit, 1.24, 0.28, 5, false, false);
   group.add(widebodyKit);
 
   // ------------------------------------------------------------------
-  // 3. BODYKIT: TRACK / TIME ATTACK (vector-anchored splitter rods!)
+  // 4. BODYKIT: PANDEM / STREET BOSS (deep boxy GT fenders + vents + double splitter)
+  // ------------------------------------------------------------------
+  const pandemKit = new THREE.Group();
+  pandemKit.name = 'kitPandemStreetBoss';
+
+  pandemKit.add(buildFlushOverfender(-1, S15.frontAxleZ, S15.frontAnchorX, S15.frontInnerArchR, 0.096, 0.118, bodyPaintMat, rivetMat, outlineMat, ownedGeometries, true));
+  pandemKit.add(buildFlushOverfender(1, S15.frontAxleZ, S15.frontAnchorX, S15.frontInnerArchR, 0.096, 0.118, bodyPaintMat, rivetMat, outlineMat, ownedGeometries, true));
+  pandemKit.add(buildFlushOverfender(-1, S15.rearAxleZ, S15.rearAnchorX, S15.rearInnerArchR, 0.106, 0.132, bodyPaintMat, rivetMat, outlineMat, ownedGeometries, true));
+  pandemKit.add(buildFlushOverfender(1, S15.rearAxleZ, S15.rearAnchorX, S15.rearInnerArchR, 0.106, 0.132, bodyPaintMat, rivetMat, outlineMat, ownedGeometries, true));
+
+  // Front arch trailing fender vents & extended GT side blades
+  for (const side of [-1, 1] as const) {
+    const ventBlock = trackMesh(new THREE.BoxGeometry(0.068, 0.22, 0.095), aeroTrimMat, 24);
+    ventBlock.position.set(side * (S15.frontAnchorX + 0.095), 0.34, S15.frontAxleZ + 0.39);
+    pandemKit.add(ventBlock);
+
+    for (let s = 0; s < 3; s++) {
+      const slat = trackMesh(new THREE.BoxGeometry(0.075, 0.014, 0.068), bodyPaintMat, 26);
+      slat.position.set(side * (S15.frontAnchorX + 0.098), 0.28 + s * 0.06, S15.frontAxleZ + 0.40);
+      pandemKit.add(slat);
+    }
+
+    const pSkirt = trackMesh(new THREE.BoxGeometry(0.112, 0.044, S15.skirtLen), bodyPaintMat, 26);
+    pSkirt.position.set(side * (S15.skirtOuterX + 0.016), minY + 0.022, S15.skirtCenterZ);
+    pandemKit.add(pSkirt);
+
+    const pBlade = trackMesh(new THREE.BoxGeometry(0.078, 0.016, S15.skirtLen), carbonMat, 24);
+    pBlade.position.set(side * (S15.skirtOuterX + 0.062), minY + 0.005, S15.skirtCenterZ);
+    pandemKit.add(pBlade);
+
+    const pRearFin = trackMesh(new THREE.BoxGeometry(0.018, 0.125, 0.19), carbonMat, 22);
+    pRearFin.position.set(side * (S15.skirtOuterX + 0.096), minY + 0.064, S15.skirtEndZ - 0.10);
+    pandemKit.add(pRearFin);
+  }
+
+  // Double-tier front splitter + GT canards + wide rear spats + boxed diffuser
+  pandemKit.add(
+    buildContouredFrontBlade(minZ, halfW * 0.96, 0.065, 0.026, minY + 0.032, bodyPaintMat, outlineMat, ownedGeometries)
+  );
+  pandemKit.add(
+    buildContouredFrontBlade(minZ, halfW * 1.00, 0.118, 0.022, minY - 0.003, carbonMat, outlineMat, ownedGeometries)
+  );
+  addEmbeddedCanards(pandemKit, 1.12);
+  addRearCornerSpats(pandemKit, bodyPaintMat, 0.088, 0.058);
+  addRearDiffuser(pandemKit, 1.38, 0.34, 6, true, true);
+  group.add(pandemKit);
+
+  // ------------------------------------------------------------------
+  // 5. BODYKIT: TRACK / TIME ATTACK
   // ------------------------------------------------------------------
   const trackKit = new THREE.Group();
   trackKit.name = 'kitTrackTimeAttack';
@@ -509,32 +722,101 @@ export function buildProceduralPartsRig(
     buildContouredFrontBlade(minZ, halfW * 0.98, trackProtrusion, 0.022, trackSplitterY, carbonMat, outlineMat, ownedGeometries)
   );
 
-  // EXACT 3D vector-anchored stainless support rods connecting bumper face -> splitter top!
   for (const side of [-1, 1] as const) {
-    const bumperAnchor = new THREE.Vector3(side * 0.28, 0.235, minZ + 0.165); // embedded in bumper face
+    const bumperAnchor = new THREE.Vector3(side * 0.28, 0.235, minZ + 0.165);
     const splitterAnchor = new THREE.Vector3(side * 0.28, trackSplitterY + 0.018, minZ - trackProtrusion + 0.045);
     trackKit.add(buildAnchoredRod(bumperAnchor, splitterAnchor, 0.0085, steelMat, outlineMat, ownedGeometries));
   }
 
-  addEmbeddedCanards(trackKit);
+  addEmbeddedCanards(trackKit, 1.05);
 
-  // Flush flat carbon side skirts with crisp vertical endplates
   for (const side of [-1, 1] as const) {
-    const flatSkirt = trackMesh(new THREE.BoxGeometry(0.115, 0.020, 1.66), carbonMat, 24);
-    flatSkirt.position.set(side * (sideRockerX + 0.028), minY + 0.006, -0.048);
+    const flatSkirt = trackMesh(new THREE.BoxGeometry(0.112, 0.020, S15.skirtLen), carbonMat, 24);
+    flatSkirt.position.set(side * (S15.skirtOuterX + 0.032), minY + 0.006, S15.skirtCenterZ);
     trackKit.add(flatSkirt);
 
     const rearEndplate = trackMesh(new THREE.BoxGeometry(0.016, 0.115, 0.18), carbonMat, 22);
-    rearEndplate.position.set(side * (sideRockerX + 0.084), minY + 0.056, 0.68);
+    rearEndplate.position.set(side * (S15.skirtOuterX + 0.086), minY + 0.056, S15.skirtEndZ - 0.09);
     trackKit.add(rearEndplate);
   }
 
-  // Aggressive tucked Track diffuser with 6 sharp strakes
-  addRearDiffuser(trackKit, 1.38, 0.34, true);
+  addRearDiffuser(trackKit, 1.36, 0.34, 6, true, true);
   group.add(trackKit);
 
   // ------------------------------------------------------------------
-  // 4. WINGS: DUCKTAIL, BIG GT WING, CHASSIS MOUNT WING
+  // 6. HOOD MODS (fitted along exact S15 hood slope pitch = -0.158 rad)
+  // ------------------------------------------------------------------
+  const hoodVentedGroup = new THREE.Group();
+  hoodVentedGroup.name = 'hoodVentedCarbon';
+
+  // Center heat extractor recessed louvers (z = -1.62..-1.14, y = 0.725..0.805)
+  const ventBase = trackMesh(new THREE.BoxGeometry(0.68, 0.018, 0.44), carbonMat, 24);
+  ventBase.position.set(0, 0.768, -1.36);
+  ventBase.rotation.x = S15.hoodSlopePitch;
+  hoodVentedGroup.add(ventBase);
+
+  for (let i = 0; i < 4; i++) {
+    const t = i - 1.5;
+    const louver = trackMesh(new THREE.BoxGeometry(0.58, 0.012, 0.052), aeroTrimMat, 26);
+    louver.position.set(0, 0.782 + t * 0.014, -1.36 + t * 0.092);
+    louver.rotation.x = S15.hoodSlopePitch + 0.28;
+    hoodVentedGroup.add(louver);
+  }
+
+  // Twin side carbon cooling ducts
+  for (const side of [-1, 1] as const) {
+    const sideVent = trackMesh(new THREE.BoxGeometry(0.20, 0.016, 0.32), carbonMat, 24);
+    sideVent.position.set(side * 0.48, 0.752, -1.28);
+    sideVent.rotation.x = S15.hoodSlopePitch;
+    sideVent.rotation.z = side * -0.06;
+    hoodVentedGroup.add(sideVent);
+  }
+  group.add(hoodVentedGroup);
+
+  const hoodScoopGroup = new THREE.Group();
+  hoodScoopGroup.name = 'hoodIntakeScoop';
+
+  const scoopShape = new THREE.Shape();
+  scoopShape.moveTo(-0.22, 0);
+  scoopShape.lineTo(0.22, 0);
+  scoopShape.lineTo(0.20, 0.068);
+  scoopShape.lineTo(0.16, 0.072);
+  scoopShape.lineTo(-0.16, 0.072);
+  scoopShape.lineTo(-0.20, 0.068);
+  scoopShape.closePath();
+
+  const scoopGeo = new THREE.ExtrudeGeometry(scoopShape, {
+    depth: 0.48,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.010,
+    bevelSegments: 2,
+  });
+  scoopGeo.translate(0, -0.012, -0.24);
+  const scoopOuter = trackMesh(scoopGeo, carbonMat, 24);
+  scoopOuter.position.set(0, 0.786, -1.26);
+  scoopOuter.rotation.x = S15.hoodSlopePitch;
+  hoodScoopGroup.add(scoopOuter);
+
+  // Dark front intake opening mouth facing -Z
+  const intakeHole = trackMesh(new THREE.BoxGeometry(0.35, 0.048, 0.04), exhaustInnerMat, 0);
+  intakeHole.position.set(0, 0.764, -1.495);
+  intakeHole.rotation.x = S15.hoodSlopePitch;
+  hoodScoopGroup.add(intakeHole);
+  group.add(hoodScoopGroup);
+
+  // ------------------------------------------------------------------
+  // 7. ROOF SPOILER / REAR WINDOW VISOR (exact roof trailing edge curve)
+  // ------------------------------------------------------------------
+  const roofVisorGroup = new THREE.Group();
+  roofVisorGroup.name = 'roofWindowVisor';
+  const visorGeo = buildRoofVisorGeometry();
+  const visorMesh = trackMesh(visorGeo, carbonMat, 24);
+  roofVisorGroup.add(visorMesh);
+  group.add(roofVisorGroup);
+
+  // ------------------------------------------------------------------
+  // 8. WINGS: DUCKTAIL, BIG GT WING, CHASSIS MOUNT WING
   // ------------------------------------------------------------------
   const ducktailGroup = new THREE.Group();
   const dtShape = new THREE.Shape();
@@ -664,51 +946,63 @@ export function buildProceduralPartsRig(
   group.add(chassisWingGroup);
 
   // ------------------------------------------------------------------
-  // 5. EXHAUSTS
+  // 9. EXHAUSTS aligned to exact `mesh_5` dual cutouts (±0.42, y=0.215, z=2.02..2.32)
   // ------------------------------------------------------------------
-  const blastGroup = new THREE.Group();
-  const blastPipeGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.48, 14);
-  blastPipeGeo.rotateX(Math.PI * 0.5);
-  const blastPipe = trackMesh(blastPipeGeo, steelMat, 28);
-  blastPipe.position.set(-0.41, 0.185, maxZ + 0.01);
-  blastPipe.rotation.x = -0.18;
-  blastGroup.add(blastPipe);
+  const makeBlastPipe = (x: number): THREE.Group => {
+    const pg = new THREE.Group();
+    const pipeLen = 0.34;
+    const pipeGeo = new THREE.CylinderGeometry(0.041, 0.041, pipeLen, 14);
+    pipeGeo.rotateX(Math.PI * 0.5);
+    const pipe = trackMesh(pipeGeo, steelMat, 28);
+    pipe.position.set(x, S15.exhaustY + 0.008, 2.165);
+    pipe.rotation.x = -0.14;
+    pg.add(pipe);
 
-  const blastBoreGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.04, 12);
-  blastBoreGeo.rotateX(Math.PI * 0.5);
-  ownedGeometries.add(blastBoreGeo);
-  const blastBore = new THREE.Mesh(blastBoreGeo, exhaustInnerMat);
-  blastBore.position.set(-0.41, 0.228, maxZ + 0.238);
-  blastBore.rotation.x = -0.18;
-  blastGroup.add(blastBore);
+    const boreGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.035, 12);
+    boreGeo.rotateX(Math.PI * 0.5);
+    ownedGeometries.add(boreGeo);
+    const bore = new THREE.Mesh(boreGeo, exhaustInnerMat);
+    bore.position.set(x, S15.exhaustY + 0.032, 2.326);
+    bore.rotation.x = -0.14;
+    pg.add(bore);
+    return pg;
+  };
+
+  const blastGroup = new THREE.Group();
+  blastGroup.add(makeBlastPipe(-S15.exhaustX));
   group.add(blastGroup);
 
+  const dualBlastGroup = new THREE.Group();
+  dualBlastGroup.add(makeBlastPipe(-S15.exhaustX));
+  dualBlastGroup.add(makeBlastPipe(S15.exhaustX));
+  group.add(dualBlastGroup);
+
   const titaniumGroup = new THREE.Group();
-  const canGeo = new THREE.CylinderGeometry(0.072, 0.068, 0.28, 16);
+  const canGeo = new THREE.CylinderGeometry(0.068, 0.064, 0.24, 16);
   canGeo.rotateX(Math.PI * 0.5);
   const canMesh = trackMesh(canGeo, steelMat, 28);
-  canMesh.position.set(-0.41, 0.175, maxZ - 0.10);
-  canMesh.rotation.x = -0.1;
+  canMesh.position.set(-S15.exhaustX, S15.exhaustY - 0.004, 2.04);
+  canMesh.rotation.x = -0.09;
   titaniumGroup.add(canMesh);
 
-  const tipGeo = new THREE.CylinderGeometry(0.056, 0.058, 0.17, 16);
+  const tipGeo = new THREE.CylinderGeometry(0.054, 0.056, 0.16, 16);
   tipGeo.rotateX(Math.PI * 0.5);
   const tipMesh = trackMesh(tipGeo, burntMat, 28);
-  tipMesh.position.set(-0.41, 0.192, maxZ + 0.095);
-  tipMesh.rotation.x = -0.1;
+  tipMesh.position.set(-S15.exhaustX, S15.exhaustY + 0.012, 2.215);
+  tipMesh.rotation.x = -0.09;
   titaniumGroup.add(tipMesh);
 
-  const tipBoreGeo = new THREE.CylinderGeometry(0.046, 0.046, 0.03, 14);
+  const tipBoreGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.03, 14);
   tipBoreGeo.rotateX(Math.PI * 0.5);
   ownedGeometries.add(tipBoreGeo);
   const tipBore = new THREE.Mesh(tipBoreGeo, exhaustInnerMat);
-  tipBore.position.set(-0.41, 0.20, maxZ + 0.175);
-  tipBore.rotation.x = -0.1;
+  tipBore.position.set(-S15.exhaustX, S15.exhaustY + 0.020, 2.288);
+  tipBore.rotation.x = -0.09;
   titaniumGroup.add(tipBore);
   group.add(titaniumGroup);
 
   // ------------------------------------------------------------------
-  // 6. FRONT WINDSHIELD SUNSTRIP BANNER
+  // 10. FRONT WINDSHIELD SUNSTRIP BANNER
   // ------------------------------------------------------------------
   const bannerGeo = buildCurvedSunstripGeometry();
   ownedGeometries.add(bannerGeo);
@@ -716,14 +1010,32 @@ export function buildProceduralPartsRig(
   bannerMesh.visible = false;
   group.add(bannerMesh);
 
-  const tipsStock = [new THREE.Vector3(-0.41, 0.18, maxZ - 0.02)];
-  const tipsBlast = [new THREE.Vector3(-0.41, 0.23, maxZ + 0.26)];
-  const tipsTitanium = [new THREE.Vector3(-0.41, 0.20, maxZ + 0.19)];
+  const tipsStock = [
+    new THREE.Vector3(-S15.exhaustX, S15.exhaustY, S15.exhaustCutoutMaxZ),
+    new THREE.Vector3(S15.exhaustX, S15.exhaustY, S15.exhaustCutoutMaxZ),
+  ];
+  const tipsBlast = [new THREE.Vector3(-S15.exhaustX, S15.exhaustY + 0.032, 2.345)];
+  const tipsDualBlast = [
+    new THREE.Vector3(-S15.exhaustX, S15.exhaustY + 0.032, 2.345),
+    new THREE.Vector3(S15.exhaustX, S15.exhaustY + 0.032, 2.345),
+  ];
+  const tipsTitanium = [new THREE.Vector3(-S15.exhaustX, S15.exhaustY + 0.020, 2.305)];
 
   const setBodyKit = (kit: BodyKitId) => {
     streetKit.visible = kit === 'street';
+    vertexKit.visible = kit === 'vertex';
     widebodyKit.visible = kit === 'widebody';
+    pandemKit.visible = kit === 'pandem';
     trackKit.visible = kit === 'track';
+  };
+
+  const setHood = (hood: HoodId) => {
+    hoodVentedGroup.visible = hood === 'vented';
+    hoodScoopGroup.visible = hood === 'scoop';
+  };
+
+  const setRoofSpoiler = (roof: RoofSpoilerId) => {
+    roofVisorGroup.visible = roof === 'visor';
   };
 
   const setWing = (wing: WingId) => {
@@ -734,6 +1046,7 @@ export function buildProceduralPartsRig(
 
   const setExhaust = (exhaust: ExhaustId) => {
     blastGroup.visible = exhaust === 'blast';
+    dualBlastGroup.visible = exhaust === 'dualblast';
     titaniumGroup.visible = exhaust === 'titanium';
   };
 
@@ -748,6 +1061,7 @@ export function buildProceduralPartsRig(
 
   const getExhaustTips = (exhaust: ExhaustId): THREE.Vector3[] => {
     if (exhaust === 'blast') return tipsBlast;
+    if (exhaust === 'dualblast') return tipsDualBlast;
     if (exhaust === 'titanium') return tipsTitanium;
     return tipsStock;
   };
@@ -758,5 +1072,15 @@ export function buildProceduralPartsRig(
     for (const t of ownedTextures) t.dispose();
   };
 
-  return { group, setBodyKit, setWing, setExhaust, setBanner, getExhaustTips, dispose };
+  return {
+    group,
+    setBodyKit,
+    setHood,
+    setRoofSpoiler,
+    setWing,
+    setExhaust,
+    setBanner,
+    getExhaustTips,
+    dispose,
+  };
 }

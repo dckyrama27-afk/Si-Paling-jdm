@@ -150,6 +150,19 @@ export class ShowroomEngine {
   private chaseCamPos = new THREE.Vector3();
   private chaseLookAt = new THREE.Vector3();
 
+  // Rear-View Mirror (Spion Belakang) pipeline
+  private mirrorElement: HTMLElement | null = null;
+  private mirrorCamera: THREE.PerspectiveCamera;
+  private mirrorTarget: THREE.WebGLRenderTarget;
+  private mirrorScene: THREE.Scene;
+  private mirrorOrthoCam: THREE.OrthographicCamera;
+  private mirrorQuadGeo: THREE.PlaneGeometry;
+  private mirrorQuadMat: THREE.MeshBasicMaterial;
+  private mirrorCamPos = new THREE.Vector3();
+  private mirrorLookAt = new THREE.Vector3();
+  private containerWidth = 1;
+  private containerHeight = 1;
+
   constructor(
     container: HTMLElement,
     initialConfig: BuildConfig,
@@ -172,8 +185,7 @@ export class ShowroomEngine {
     const isCoarsePointer =
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
-    const maxDpr = isCoarsePointer ? 1.5 : 2;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
 
@@ -182,8 +194,10 @@ export class ShowroomEngine {
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
     }
 
-    const w = Math.max(container.clientWidth, 1);
-    const h = Math.max(container.clientHeight, 1);
+    const w = Math.max(window.innerWidth || container.clientWidth, 1);
+    const h = Math.max(window.innerHeight || container.clientHeight, 1);
+    this.containerWidth = w;
+    this.containerHeight = h;
     const aspect = w / h;
     this.renderer.setSize(w, h);
     container.appendChild(this.renderer.domElement);
@@ -244,8 +258,35 @@ export class ShowroomEngine {
     this.initToonFxPools();
     this.scene.add(this.fxGroup);
 
+    // Initialize Rear-View Mirror (Spion Belakang) render target & flipped quad
+    const rtW = isCoarsePointer ? 288 : 440;
+    const rtH = isCoarsePointer ? 90 : 128;
+    this.mirrorCamera = new THREE.PerspectiveCamera(48, rtW / rtH, 0.3, 620);
+    this.mirrorTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+    });
+    this.mirrorTarget.texture.colorSpace = THREE.SRGBColorSpace;
+    this.mirrorScene = new THREE.Scene();
+    this.mirrorOrthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.mirrorQuadGeo = new THREE.PlaneGeometry(2, 2);
+    // Flip horizontal UV so mirror behaves like a real car rear-view mirror
+    const uvAttr = this.mirrorQuadGeo.attributes.uv;
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setX(i, 1 - uvAttr.getX(i));
+    }
+    uvAttr.needsUpdate = true;
+    this.mirrorQuadMat = new THREE.MeshBasicMaterial({
+      map: this.mirrorTarget.texture,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.mirrorScene.add(new THREE.Mesh(this.mirrorQuadGeo, this.mirrorQuadMat));
+
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('resize', this.handleWindowResize);
     window.addEventListener('orientationchange', this.handleOrientationChange);
     window.addEventListener('blur', this.handleClearInputs);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -314,6 +355,14 @@ export class ShowroomEngine {
   private handleOrientationChange = () => {
     window.setTimeout(() => this.handleResize(), 120);
   };
+
+  private handleWindowResize = () => {
+    this.handleResize();
+  };
+
+  public setMirrorElement(el: HTMLElement | null) {
+    this.mirrorElement = el;
+  }
 
   private setupLighting() {
     const ambient = new THREE.AmbientLight(0xffffff, 0.72);
@@ -858,12 +907,15 @@ export class ShowroomEngine {
 
   private handleResize() {
     if (this.disposed) return;
-    const w = Math.max(this.container.clientWidth, 1);
-    const h = Math.max(this.container.clientHeight, 1);
+    const w = Math.max(window.innerWidth || this.container.clientWidth, 1);
+    const h = Math.max(window.innerHeight || this.container.clientHeight, 1);
+    this.containerWidth = w;
+    this.containerHeight = h;
     const aspect = w / h;
     this.camera.aspect = aspect;
     this.camera.fov = this.mode === 'drive' ? this.getDriveFov(aspect) : this.getGarageFov(aspect);
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
   }
 
@@ -878,6 +930,55 @@ export class ShowroomEngine {
     this.callbacks.onContextLost?.(false);
     this.scheduleNextFrame();
   };
+
+  private renderRearViewMirror() {
+    if (!this.mirrorElement || !this.carRig || this.isSoftwareGl) return;
+    const rect = this.mirrorElement.getBoundingClientRect();
+    if (rect.width < 16 || rect.height < 12) return;
+
+    const backX = Math.sin(this.physics.heading);
+    const backZ = Math.cos(this.physics.heading);
+    this.mirrorCamPos.set(
+      this.physics.x + backX * 1.15,
+      1.54,
+      this.physics.z + backZ * 1.15
+    );
+    this.mirrorLookAt.set(
+      this.physics.x + backX * 32,
+      1.2,
+      this.physics.z + backZ * 32
+    );
+
+    const mirrorAspect = rect.width / rect.height;
+    if (Math.abs(this.mirrorCamera.aspect - mirrorAspect) > 0.02) {
+      this.mirrorCamera.aspect = mirrorAspect;
+      this.mirrorCamera.updateProjectionMatrix();
+    }
+    this.mirrorCamera.position.copy(this.mirrorCamPos);
+    this.mirrorCamera.lookAt(this.mirrorLookAt);
+
+    // 1. Render scene rearward into compact mirror WebGLRenderTarget
+    this.renderer.setRenderTarget(this.mirrorTarget);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.mirrorCamera);
+    this.renderer.setRenderTarget(null);
+
+    // 2. Blit horizontally mirrored quad onto exact screen bezel rectangle
+    const x = Math.round(rect.left);
+    const y = Math.round(this.containerHeight - rect.bottom);
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    this.renderer.setScissorTest(true);
+    this.renderer.setViewport(x, y, w, h);
+    this.renderer.setScissor(x, y, w, h);
+    this.renderer.render(this.mirrorScene, this.mirrorOrthoCam);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, this.containerWidth, this.containerHeight);
+    this.renderer.autoClear = prevAutoClear;
+  }
 
   private renderFrame = () => {
     if (this.disposed || this.contextLost) return;
@@ -896,6 +997,9 @@ export class ShowroomEngine {
     this.updateFx(dt);
 
     this.renderer.render(this.scene, this.camera);
+    if (this.mode === 'drive') {
+      this.renderRearViewMirror();
+    }
     this.scheduleNextFrame();
   };
 
@@ -936,6 +1040,7 @@ export class ShowroomEngine {
     this.disposed = true;
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('resize', this.handleWindowResize);
     window.removeEventListener('orientationchange', this.handleOrientationChange);
     window.removeEventListener('blur', this.handleClearInputs);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
@@ -949,6 +1054,9 @@ export class ShowroomEngine {
     }
     this.resizeObserver.disconnect();
     this.controls.dispose();
+    this.mirrorTarget.dispose();
+    this.mirrorQuadGeo.dispose();
+    this.mirrorQuadMat.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 

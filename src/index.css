@@ -126,6 +126,7 @@ input[type='range'].fr-slider::-moz-range-thumb {
 .fr-scroll {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
 }
 
 .fr-scroll::-webkit-scrollbar {
