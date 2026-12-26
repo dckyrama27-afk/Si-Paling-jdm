@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import { ShowroomEngine } from './configurator/engine';
@@ -25,6 +26,8 @@ import {
   EXHAUST_PARTS,
   HOOD_PARTS,
   QUICK_COLORS,
+  RC_ARENAS,
+  RC_CAMERAS,
   RIM_PARTS,
   ROOF_SPOILER_PARTS,
   WHEEL_COLORS,
@@ -38,6 +41,8 @@ import {
   type DriveTelemetry,
   type ExhaustId,
   type HoodId,
+  type RcArenaId,
+  type RcCameraId,
   type RimId,
   type RoofSpoilerId,
   type StatDelta,
@@ -67,13 +72,24 @@ const INITIAL_BUILD: BuildConfig = {
 
 const INITIAL_TELEMETRY: DriveTelemetry = {
   speedKmh: 0,
-  rpm: 900,
+  rpm: 950,
   gear: 1,
   transmission: 'AT',
   redline: false,
   limiterActive: false,
   drifting: false,
   slipDeg: 0,
+  arena: 'indoor',
+  rcCamera: 'stand',
+  gyroEnabled: true,
+  driftScore: 0,
+  liveDriftPoints: 0,
+  comboMultiplier: 1,
+  inClippingZone: false,
+  lap: 1,
+  lapTimeMs: 0,
+  bestLapMs: null,
+  pitActive: false,
 };
 
 function clampStat(v: number): number {
@@ -84,6 +100,15 @@ function formatGear(g: number): string {
   if (g === -1) return 'R';
   if (g === 0) return 'N';
   return String(g);
+}
+
+function formatLapTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '--:--';
+  const totalSec = Math.floor(ms / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  const tenth = Math.floor((ms % 1000) / 100);
+  return `${min}:${String(sec).padStart(2, '0')}.${tenth}`;
 }
 
 const RPM_SEGMENTS = 18;
@@ -403,11 +428,11 @@ export default function App() {
                 onClick={() => handleToggleMode('drive')}
                 disabled={modelLoading}
                 className="comic-btn rounded h-[36px] md:h-[32px] px-2.5 md:px-3 bg-[#ff7f32] hover:bg-[#ff944d] text-[#111317] flex items-center gap-1 text-[10.5px] md:text-[11px] font-extrabold tracking-[0.06em] uppercase cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                title="Masuk ke Lintasan Test Drive"
+                title="Masuk ke RC Car Arena (Skala 3:10)"
               >
                 <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                <span className="hidden md:inline">Test Drive</span>
-                <span className="md:hidden">Drive</span>
+                <span className="hidden md:inline">RC Arena</span>
+                <span className="md:hidden">RC</span>
               </button>
 
               <button
@@ -994,36 +1019,67 @@ export default function App() {
         </>
       )}
 
-      {/* ==================== TEST DRIVE MODE UI ==================== */}
+      {/* ==================== RC CAR ARENA (1:10 SCALE) UI ==================== */}
       {mode === 'drive' && (
         <>
           {/* Responsive Top Bar */}
-          <div className="safe-top safe-x pointer-events-none absolute top-0 left-0 right-0 z-30 flex items-start justify-between gap-2">
-            {/* Top-Left Navigation */}
-            <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="safe-top safe-x pointer-events-none absolute top-0 left-0 right-0 z-30 flex items-start justify-between gap-1.5">
+            {/* Top-Left Navigation + Arena Selector */}
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleToggleMode('garage')}
-                className="comic-btn comic-panel rounded h-[36px] md:h-[34px] px-2 md:px-3 flex items-center gap-1 text-[10.5px] md:text-[11px] font-extrabold tracking-[0.06em] uppercase text-white hover:text-[#6ee08e] cursor-pointer whitespace-nowrap"
+                className="comic-btn comic-panel rounded h-[34px] px-2 md:px-2.5 flex items-center gap-1 text-[10px] md:text-[10.5px] font-extrabold tracking-[0.06em] uppercase text-white hover:text-[#6ee08e] cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-[#6ee08e] shrink-0" />
-                <span className="hidden md:inline">Kembali ke Garasi</span>
-                <span className="md:hidden">Garasi</span>
+                <span className="hidden sm:inline">Garasi</span>
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.resetDrivePosition()}
-                className="comic-btn comic-panel rounded w-[36px] h-[36px] md:w-8 md:h-[34px] flex items-center justify-center text-white cursor-pointer"
-                title="Reset posisi mobil (R)"
+                className="comic-btn comic-panel rounded w-[34px] h-[34px] flex items-center justify-center text-white cursor-pointer"
+                title="Reset ke garis start (R)"
                 aria-label="Reset posisi"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
+
+              {/* 2 RC Arena Switcher */}
+              <div className="comic-panel rounded p-0.5 flex items-center h-[34px]">
+                {RC_ARENAS.map((ar) => {
+                  const active = telemetry.arena === ar.id;
+                  return (
+                    <button
+                      key={ar.id}
+                      type="button"
+                      onClick={() => engineRef.current?.setArena(ar.id as RcArenaId)}
+                      className={`h-full px-2 md:px-2.5 rounded-sm text-[9px] md:text-[10px] font-extrabold uppercase tracking-[0.05em] cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#ff7f32] text-[#111317]'
+                          : 'text-[#c8cfd8] hover:text-white'
+                      }`}
+                    >
+                      {ar.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Top-Right Controls */}
-            <div className="pointer-events-auto flex items-center gap-1">
-              <div className="comic-panel rounded p-0.5 flex items-center h-[36px] md:h-[34px]">
+            {/* Top-Right: Compact Controls */}
+            <div className="pointer-events-auto flex items-center gap-1 shrink-0">
+              {/* Compact Lap / Best Lap pill (Desktop & wider tablets) */}
+              <div className="hidden md:flex comic-panel rounded h-[34px] px-2.5 items-center gap-2.5 text-[10px] font-bold tabular-nums">
+                <span className="text-[#c8cfd8]">
+                  LAP <strong className="text-[#6ee08e]">{telemetry.lap}</strong>
+                </span>
+                <span className="text-white">{formatLapTime(telemetry.lapTimeMs)}</span>
+                <span className="text-[#9ea6b2]">
+                  BEST <strong className="text-[#f5c842]">{formatLapTime(telemetry.bestLapMs)}</strong>
+                </span>
+              </div>
+
+              <div className="comic-panel rounded p-0.5 flex items-center h-[34px]">
                 {(['AT', 'MT'] as TransmissionMode[]).map((m) => (
                   <button
                     key={m}
@@ -1032,7 +1088,7 @@ export default function App() {
                       setTransmission(m);
                       engineRef.current?.setTransmissionMode(m);
                     }}
-                    className={`h-full px-2 md:px-2.5 rounded-sm text-[9.5px] md:text-[10px] font-extrabold tracking-[0.06em] cursor-pointer ${
+                    className={`h-full px-1.5 md:px-2 rounded-sm text-[9px] md:text-[10px] font-extrabold tracking-[0.06em] cursor-pointer ${
                       transmission === m
                         ? 'bg-[#6ee08e] text-[#111317]'
                         : 'text-[#c8cfd8] hover:text-white'
@@ -1049,7 +1105,7 @@ export default function App() {
                   clearAllTouchPointers();
                   setShowTouchPad((v) => !v);
                 }}
-                className={`comic-btn rounded w-[36px] h-[36px] md:w-8 md:h-[34px] flex items-center justify-center cursor-pointer ${
+                className={`comic-btn rounded w-[34px] h-[34px] flex items-center justify-center cursor-pointer ${
                   showTouchPad ? 'bg-[#6ee08e] text-[#111317]' : 'comic-panel text-white'
                 }`}
                 title="Tampilkan/sembunyikan tombol kontrol layar"
@@ -1061,7 +1117,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMuted(engineRef.current?.toggleMute() ?? !muted)}
-                className="comic-btn comic-panel rounded w-[36px] h-[36px] md:w-8 md:h-[34px] flex items-center justify-center text-white cursor-pointer"
+                className="comic-btn comic-panel rounded w-[34px] h-[34px] flex items-center justify-center text-white cursor-pointer"
                 aria-label="Mute"
               >
                 {muted ? (
@@ -1073,22 +1129,50 @@ export default function App() {
             </div>
           </div>
 
-          {/* Rear-View Mirror (Spion Belakang) — proportional 38–45% width on mobile */}
+          {/* Center-Top: Rear-View Mirror (Stand & Chase only) + Drift Combo / Clipping Badge + Mobile Lap Strip */}
           <div className="pointer-events-none safe-top absolute top-0 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pt-[42px] md:pt-0">
-            <div className="p-[2px] bg-[#0e1014] rounded-md shadow-[3px_3px_0px_#0e1014]">
+            <div
+              className={`p-[2px] bg-[#0e1014] rounded-md shadow-[3px_3px_0px_#0e1014] ${
+                telemetry.rcCamera === 'topdown' ? 'hidden' : 'block'
+              }`}
+            >
               <div
                 ref={mirrorRef}
-                className="w-[42vw] min-w-[136px] max-w-[184px] h-[44px] sm:h-[52px] md:w-[248px] md:max-w-none md:h-[68px] rounded-[3px] overflow-hidden bg-transparent relative"
+                className="w-[38vw] min-w-[126px] max-w-[172px] h-[38px] sm:h-[46px] md:w-[228px] md:max-w-none md:h-[60px] rounded-[3px] overflow-hidden bg-transparent relative"
               >
-                <span className="absolute top-0.5 left-1 text-[7.5px] md:text-[8.5px] font-extrabold tracking-[0.12em] uppercase text-white/80 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
+                <span className="absolute top-0.5 left-1 text-[7px] md:text-[8px] font-extrabold tracking-[0.12em] uppercase text-white/80 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
                   SPION
                 </span>
               </div>
             </div>
 
-            {telemetry.drifting && telemetry.slipDeg >= 8 && (
-              <div className="comic-panel rounded px-2.5 py-0.5 border-[#ff7f32] text-[#ff9f43] font-display text-[13px] md:text-[17px] font-extrabold tracking-[0.08em] uppercase tabular-nums leading-tight">
-                DRIFT {telemetry.slipDeg}°
+            {/* Mobile compact Lap / Best / Score strip */}
+            <div className="md:hidden comic-panel rounded px-2 py-0.5 flex items-center gap-2 text-[9px] font-bold tabular-nums">
+              <span className="text-[#c8cfd8]">
+                L<strong className="text-[#6ee08e]">{telemetry.lap}</strong> {formatLapTime(telemetry.lapTimeMs)}
+              </span>
+              <span className="text-white/25">|</span>
+              <span className="text-[#f5c842]">
+                SKOR {telemetry.driftScore.toLocaleString('id-ID')}
+              </span>
+            </div>
+
+            {/* Live Drift Angle + Combo Multiplier + Clipping Zone Pop */}
+            {(telemetry.liveDriftPoints > 0 || (telemetry.drifting && telemetry.slipDeg >= 10)) && (
+              <div
+                className={`comic-panel rounded px-2.5 py-0.5 font-display text-[13px] md:text-[16px] font-extrabold tracking-[0.06em] uppercase tabular-nums leading-tight flex items-center gap-2 ${
+                  telemetry.inClippingZone
+                    ? 'border-[#6ee08e] text-[#6ee08e]'
+                    : 'border-[#ff7f32] text-[#ff9f43]'
+                }`}
+              >
+                <span>
+                  {telemetry.inClippingZone ? 'CLIP!' : `DRIFT ${telemetry.slipDeg}°`}
+                </span>
+                <span className="text-white">
+                  +{telemetry.liveDriftPoints}
+                </span>
+                <span className="text-[#f5c842]">x{telemetry.comboMultiplier}</span>
               </div>
             )}
           </div>
@@ -1096,41 +1180,77 @@ export default function App() {
           {/* Bottom Controls + Compact Speedometer/RPM/Gear HUD */}
           {showTouchPad ? (
             <div className="safe-bottom safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-1.5 sm:gap-3">
-              {/* Left Thumb Zone: Steering (◀ ▶) */}
-              <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <button
-                  type="button"
-                  {...touchBind('left')}
-                  className={`drive-pad-btn comic-btn w-13 h-14 sm:w-16 sm:h-16 rounded-md flex items-center justify-center cursor-pointer ${
-                    pressedTouch.left
-                      ? 'bg-[#6ee08e] text-[#111317]'
-                      : 'comic-panel text-white'
-                  }`}
-                  aria-label="Belok kiri"
-                >
-                  <ChevronLeft className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.6]" />
-                </button>
-                <button
-                  type="button"
-                  {...touchBind('right')}
-                  className={`drive-pad-btn comic-btn w-13 h-14 sm:w-16 sm:h-16 rounded-md flex items-center justify-center cursor-pointer ${
-                    pressedTouch.right
-                      ? 'bg-[#6ee08e] text-[#111317]'
-                      : 'comic-panel text-white'
-                  }`}
-                  aria-label="Belok kanan"
-                >
-                  <ChevronRight className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.6]" />
-                </button>
+              {/* Left Thumb Zone: GYRO & CAM ABOVE Steering (◀ ▶) */}
+              <div className="pointer-events-auto flex flex-col items-start gap-1.5 shrink-0">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleGyro()}
+                    className={`drive-pad-btn comic-btn rounded-md px-2 h-8 text-[9px] sm:text-[10px] font-extrabold uppercase tracking-[0.05em] cursor-pointer whitespace-nowrap ${
+                      telemetry.gyroEnabled
+                        ? 'bg-[#6ee08e] text-[#111317]'
+                        : 'comic-panel text-[#c8cfd8]'
+                    }`}
+                  >
+                    GYRO: {telemetry.gyroEnabled ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.cycleRcCamera()}
+                    className="drive-pad-btn comic-btn comic-panel rounded-md px-2 h-8 text-[9px] sm:text-[10px] font-extrabold uppercase tracking-[0.05em] text-[#f5c842] cursor-pointer whitespace-nowrap"
+                  >
+                    CAM: {RC_CAMERAS.find((c) => c.id === telemetry.rcCamera)?.label ?? 'Stand'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerPitRepair()}
+                    className={`drive-pad-btn comic-btn rounded-md px-2 h-8 text-[9px] sm:text-[10px] font-extrabold uppercase tracking-[0.05em] flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                      telemetry.pitActive
+                        ? 'bg-[#ff9f43] text-[#111317]'
+                        : 'comic-panel text-[#6ee08e]'
+                    }`}
+                    title="Pit / setel suspensi & roda (P)"
+                  >
+                    <Wrench className="w-3 h-3 stroke-[2.5]" />
+                    <span>PIT</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    {...touchBind('left')}
+                    className={`drive-pad-btn comic-btn w-13 h-14 sm:w-16 sm:h-16 rounded-md flex items-center justify-center cursor-pointer ${
+                      pressedTouch.left
+                        ? 'bg-[#6ee08e] text-[#111317]'
+                        : 'comic-panel text-white'
+                    }`}
+                    aria-label="Belok kiri"
+                  >
+                    <ChevronLeft className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.6]" />
+                  </button>
+                  <button
+                    type="button"
+                    {...touchBind('right')}
+                    className={`drive-pad-btn comic-btn w-13 h-14 sm:w-16 sm:h-16 rounded-md flex items-center justify-center cursor-pointer ${
+                      pressedTouch.right
+                        ? 'bg-[#6ee08e] text-[#111317]'
+                        : 'comic-panel text-white'
+                    }`}
+                    aria-label="Belok kanan"
+                  >
+                    <ChevronRight className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.6]" />
+                  </button>
+                </div>
               </div>
 
-              {/* Compact Center-Bottom Telemetry HUD (zero overlap on 360px portrait & landscape) */}
-              <div className="flex-1 min-w-[92px] max-w-[146px] sm:max-w-[196px] mx-auto pointer-events-none">
-                <div className="comic-panel rounded-md px-2 py-1 sm:px-3 sm:py-2 space-y-1">
+              {/* Compact Center-Bottom Telemetry HUD */}
+              <div className="flex-1 min-w-[90px] max-w-[144px] sm:max-w-[196px] mx-auto pointer-events-none">
+                <div className="comic-panel rounded-md px-2 py-1 sm:px-3 sm:py-1.5 space-y-1">
                   <div className="flex items-end justify-between gap-1">
                     <div className="flex items-baseline gap-0.5 sm:gap-1">
                       <span
-                        className={`font-display text-[22px] sm:text-[32px] font-extrabold leading-none tabular-nums ${
+                        className={`font-display text-[22px] sm:text-[30px] font-extrabold leading-none tabular-nums ${
                           telemetry.limiterActive
                             ? 'text-[#ff4757]'
                             : telemetry.redline
@@ -1146,10 +1266,10 @@ export default function App() {
                     </div>
 
                     <div className="text-right leading-none">
-                      <span className="font-display text-[20px] sm:text-[30px] font-extrabold text-white tabular-nums">
+                      <span className="font-display text-[20px] sm:text-[28px] font-extrabold text-white tabular-nums">
                         {telemetry.speedKmh}
                       </span>
-                      <span className="block text-[7px] sm:text-[8.5px] font-bold tracking-[0.1em] uppercase text-[#9ea6b2]">
+                      <span className="block text-[7px] sm:text-[8px] font-bold tracking-[0.1em] uppercase text-[#9ea6b2]">
                         KM/H
                       </span>
                     </div>
@@ -1252,30 +1372,85 @@ export default function App() {
             </div>
           ) : (
             <>
-              {/* Subtle Keybind Hint (Desktop when touch controls hidden) */}
-              <div className="pointer-events-none hidden sm:flex safe-bottom safe-x absolute bottom-0 left-0 z-20">
-                <div className="comic-panel rounded px-2.5 py-1.5 flex items-center gap-2 text-[9.5px] font-bold tracking-[0.06em] uppercase text-[#c8cfd8]">
-                  <span><strong className="text-[#6ee08e]">WASD / ↑↓←→</strong> Drive</span>
+              {/* Desktop Bottom-Left: RC Camera Pills + Gyro Toggle + Keybind Hint */}
+              <div className="safe-bottom safe-x absolute bottom-0 left-0 z-20 flex flex-col items-start gap-1.5">
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleGyro()}
+                    className={`comic-btn rounded px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.06em] cursor-pointer ${
+                      telemetry.gyroEnabled
+                        ? 'bg-[#6ee08e] text-[#111317]'
+                        : 'comic-panel text-[#c8cfd8]'
+                    }`}
+                  >
+                    GYRO: {telemetry.gyroEnabled ? 'ON' : 'OFF'}
+                  </button>
+
+                  <div className="comic-panel rounded p-0.5 flex items-center">
+                    {RC_CAMERAS.map((cam) => {
+                      const active = telemetry.rcCamera === cam.id;
+                      return (
+                        <button
+                          key={cam.id}
+                          type="button"
+                          onClick={() => engineRef.current?.setRcCamera(cam.id as RcCameraId)}
+                          className={`px-2 py-1 rounded-sm text-[9.5px] font-extrabold uppercase tracking-[0.06em] cursor-pointer ${
+                            active
+                              ? 'bg-[#f5c842] text-[#111317]'
+                              : 'text-[#c8cfd8] hover:text-white'
+                          }`}
+                        >
+                          {cam.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerPitRepair()}
+                    className={`comic-btn rounded px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.06em] flex items-center gap-1 cursor-pointer ${
+                      telemetry.pitActive
+                        ? 'bg-[#ff9f43] text-[#111317]'
+                        : 'comic-panel text-[#6ee08e] hover:text-white'
+                    }`}
+                    title="Pit / setel suspensi & roda (P)"
+                  >
+                    <Wrench className="w-3 h-3 stroke-[2.5]" />
+                    <span>PIT</span>
+                  </button>
+                </div>
+
+                <div className="pointer-events-none hidden sm:flex comic-panel rounded px-2.5 py-1 items-center gap-2 text-[9px] font-bold tracking-[0.06em] uppercase text-[#c8cfd8]">
+                  <span><strong className="text-[#6ee08e]">WASD</strong> Drive</span>
                   <span>&middot;</span>
                   <span><strong className="text-[#6ee08e]">Space</strong> Drift</span>
-                  {transmission === 'MT' && (
-                    <>
-                      <span>&middot;</span>
-                      <span><strong className="text-[#ff9f43]">E/Q</strong> Gigi</span>
-                    </>
-                  )}
+                  <span>&middot;</span>
+                  <span><strong className="text-[#f5c842]">C</strong> Cam</span>
+                  <span>&middot;</span>
+                  <span><strong className="text-[#6ee08e]">G</strong> Gyro</span>
+                  <span>&middot;</span>
+                  <span><strong className="text-[#ff9f43]">P</strong> Pit</span>
                   <span>&middot;</span>
                   <span><strong className="text-[#6ee08e]">R</strong> Reset</span>
                 </div>
               </div>
 
-              {/* Desktop Bottom-Right Telemetry Cluster */}
+              {/* Desktop Bottom-Right: Score + Telemetry Cluster */}
               <div className="pointer-events-none safe-bottom safe-x absolute bottom-0 right-0 z-20">
-                <div className="comic-panel rounded-md px-3.5 py-2.5 min-w-[204px] space-y-1.5">
+                <div className="comic-panel rounded-md px-3.5 py-2.5 min-w-[216px] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold pb-1 border-b comic-divider">
+                    <span className="text-[#9ea6b2]">SKOR DRIFT</span>
+                    <span className="font-display text-[17px] font-extrabold leading-none text-[#f5c842] tabular-nums">
+                      {telemetry.driftScore.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+
                   <div className="flex items-end justify-between gap-3">
                     <div className="flex items-end gap-1.5">
                       <span
-                        className={`font-display text-[38px] font-extrabold leading-none tabular-nums ${
+                        className={`font-display text-[36px] font-extrabold leading-none tabular-nums ${
                           telemetry.limiterActive
                             ? 'text-[#ff4757]'
                             : telemetry.redline
@@ -1291,7 +1466,7 @@ export default function App() {
                     </div>
 
                     <div className="text-right">
-                      <span className="font-display text-[34px] font-extrabold leading-none text-white tabular-nums">
+                      <span className="font-display text-[32px] font-extrabold leading-none text-white tabular-nums">
                         {telemetry.speedKmh}
                       </span>
                       <span className="block text-[9px] font-bold tracking-[0.14em] uppercase text-[#9ea6b2]">
@@ -1301,7 +1476,7 @@ export default function App() {
                   </div>
 
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-[2px] h-2.5">
+                    <div className="flex items-center gap-[2px] h-2">
                       {Array.from({ length: RPM_SEGMENTS }).map((_, i) => {
                         const lit = i < activeRpmSegs;
                         const isRed = i >= RPM_SEGMENTS - 3;

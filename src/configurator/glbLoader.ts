@@ -6,7 +6,7 @@ import {
   getToonGradientMap,
   getTwoBandGradientMap,
 } from './toon';
-import type { BuildConfig } from './types';
+import { RC_CAR_LENGTH, type BuildConfig } from './types';
 
 export interface CornerWheelRig {
   pivot: THREE.Group;
@@ -25,12 +25,14 @@ export interface PermanentGlbCarRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   wheelCount: number;
+  rcScale: number;
   exhaustTipPositions: THREE.Vector3[];
   rearTireLocalPositions: THREE.Vector3[];
   applyColor: (hex: string) => void;
   applyWheelColor: (hex: string) => void;
   applyParts: (cfg: BuildConfig) => void;
   applyFitment: (cfg: BuildConfig) => void;
+  setScaleMode: (mode: 'garage' | 'rc') => void;
   setRevVibration: (amount: number, timeSec: number) => void;
   setDriveMotion: (steerAngle: number, wheelSpin: number, pitch: number, roll: number) => void;
   dispose: () => void;
@@ -665,6 +667,16 @@ function buildPermanentRig(rawScene: THREE.Group, initialConfig: BuildConfig): P
 
   applyParts(initialConfig);
 
+  // Exact Box3 auto-scaling measurement for 3:10 RC Arena (length = 1.334 unit, ground y = 0)
+  root.updateMatrixWorld(true);
+  const fullCarBox = new THREE.Box3().setFromObject(root);
+  const fullCarSize = fullCarBox.getSize(new THREE.Vector3());
+  const rcScale = RC_CAR_LENGTH / Math.max(fullCarSize.z, fullCarSize.x, 0.001);
+
+  const setScaleMode = (scaleMode: 'garage' | 'rc') => {
+    root.scale.setScalar(scaleMode === 'rc' ? rcScale : 1);
+  };
+
   const dispose = () => {
     aeroRig.dispose();
     cornerWheels.forEach((cw) => cw.customRim.dispose());
@@ -681,6 +693,7 @@ function buildPermanentRig(rawScene: THREE.Group, initialConfig: BuildConfig): P
     root,
     bodyGroup,
     wheelCount: cornerWheels.length,
+    rcScale,
     get exhaustTipPositions() {
       return exhaustTipPositions;
     },
@@ -689,6 +702,7 @@ function buildPermanentRig(rawScene: THREE.Group, initialConfig: BuildConfig): P
     applyWheelColor,
     applyParts,
     applyFitment,
+    setScaleMode,
     setRevVibration,
     setDriveMotion,
     dispose,

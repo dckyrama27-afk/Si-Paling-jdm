@@ -9,6 +9,18 @@ export type BannerId = 'none' | 'frgarage' | 'midnight';
 export type CameraPresetId = 'hero' | 'fitment' | 'rear' | 'top';
 export type AppMode = 'garage' | 'drive';
 export type TransmissionMode = 'AT' | 'MT';
+export type RcArenaId = 'indoor' | 'carpet';
+export type RcCameraId = 'stand' | 'topdown' | 'chase';
+
+/** Real-world metric scale constants (1 Three.js unit = 1 meter). */
+export const REAL_HUMAN_HEIGHT = 1.70;
+export const REAL_S15_LENGTH = 4.445;
+export const REAL_S15_WIDTH = 1.695;
+export const REAL_S15_HEIGHT = 1.285;
+export const RC_SCALE_FACTOR = 0.3; // 3:10 RC scale
+export const RC_CAR_LENGTH = REAL_S15_LENGTH * RC_SCALE_FACTOR; // 1.3335 m (~1.334 unit)
+export const RC_CAR_WIDTH = REAL_S15_WIDTH * RC_SCALE_FACTOR;   // 0.5085 m (~0.509 unit)
+export const RC_CAR_HEIGHT = REAL_S15_HEIGHT * RC_SCALE_FACTOR; // 0.3855 m (~0.386 unit)
 
 export interface StatDelta {
   power: number;
@@ -63,6 +75,17 @@ export interface DriveTelemetry {
   limiterActive: boolean;
   drifting: boolean;
   slipDeg: number;
+  arena: RcArenaId;
+  rcCamera: RcCameraId;
+  gyroEnabled: boolean;
+  driftScore: number;
+  liveDriftPoints: number;
+  comboMultiplier: number;
+  inClippingZone: boolean;
+  lap: number;
+  lapTimeMs: number;
+  bestLapMs: number | null;
+  pitActive?: boolean;
 }
 
 export const QUICK_COLORS: Array<{ name: string; hex: string }> = [
@@ -382,3 +405,15 @@ export const CAMERA_PRESETS: Array<{ id: CameraPresetId; label: string }> = [
   { id: 'rear', label: 'Rear' },
   { id: 'top', label: 'Top' },
 ];
+
+export const RC_ARENAS: Array<{ id: RcArenaId; label: string }> = [
+  { id: 'indoor', label: 'Keramik' },
+  { id: 'carpet', label: 'Karpet RC' },
+];
+
+export const RC_CAMERAS: Array<{ id: RcCameraId; label: string }> = [
+  { id: 'stand', label: 'Stand' },
+  { id: 'topdown', label: 'Top' },
+  { id: 'chase', label: 'Chase' },
+];
+

@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EngineRevAudio } from './audio';
 import {
+  buildFullBodyDriverRig,
+  buildWorkbenchMechanicRig,
+  type FullBodyDriverRig,
+  type TunePartKind,
+  type WorkbenchMechanicRig,
+} from './giantHuman';
+import {
   loadPermanentGlbCar,
   PERMANENT_GLB_URL,
   type PermanentGlbCarRig,
@@ -9,14 +16,17 @@ import {
 import { DriftPhysics, type DriveInputs } from './physics';
 import { buildToonGarage, type StudioRig } from './studio';
 import { addInkOutline, createToonMaterial } from './toon';
-import { buildTestDriveTrack, type DriftTrackRig } from './track';
+import { buildTestDriveTrack, type DriftTrackRig, type RcArenaData } from './track';
 import {
   CAR_CATALOG,
+  RC_SCALE_FACTOR,
   type AppMode,
   type BuildConfig,
   type CameraPresetId,
   type CarModelSpec,
   type DriveTelemetry,
+  type RcArenaId,
+  type RcCameraId,
   type TransmissionMode,
 } from './types';
 
@@ -45,24 +55,27 @@ interface ToonFlameCone {
   mesh: THREE.Mesh;
   life: number;
   maxLife: number;
+  baseScale: number;
 }
+
+const WORKBENCH_CAR_ROT_Y = Math.PI * 0.5; // faces left (-X) along 1.80×1.00 m cutting mat
 
 const CAMERA_TARGETS: Record<CameraPresetId, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
   hero: {
-    pos: new THREE.Vector3(-4.05, 1.48, -4.35),
-    target: new THREE.Vector3(0, 0.56, 0),
+    pos: new THREE.Vector3(-1.26, 0.68, 1.48),
+    target: new THREE.Vector3(0.0, 0.16, -0.04),
   },
   fitment: {
-    pos: new THREE.Vector3(2.35, 0.56, -1.25),
-    target: new THREE.Vector3(0.86, 0.34, -1.22),
+    pos: new THREE.Vector3(-0.56, 0.23, 0.88),
+    target: new THREE.Vector3(-0.36, 0.10, 0.22),
   },
   rear: {
-    pos: new THREE.Vector3(2.65, 1.12, 4.15),
-    target: new THREE.Vector3(0, 0.48, 1.35),
+    pos: new THREE.Vector3(1.24, 0.54, 1.38),
+    target: new THREE.Vector3(0.18, 0.17, 0.0),
   },
   top: {
-    pos: new THREE.Vector3(0.35, 5.15, 3.25),
-    target: new THREE.Vector3(0, 0.3, 0),
+    pos: new THREE.Vector3(0.02, 1.72, 0.92),
+    target: new THREE.Vector3(0.0, 0.08, -0.04),
   },
 };
 
@@ -84,15 +97,25 @@ export class ShowroomEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
+  private ambientLight!: THREE.AmbientLight;
   private dirLight!: THREE.DirectionalLight;
+  private deskLampLight!: THREE.PointLight;
 
   private studio: StudioRig;
   private track: DriftTrackRig;
+  private activeArena: RcArenaId = 'indoor';
+  private activeArenaData: RcArenaData;
+  private rcCamera: RcCameraId = 'stand';
   private carRig: PermanentGlbCarRig | null = null;
   private currentConfig: BuildConfig;
   private currentSpec: CarModelSpec;
   private audio = new EngineRevAudio();
   private physics = new DriftPhysics();
+  private workbenchMechanic: WorkbenchMechanicRig;
+  private driverRig: FullBodyDriverRig;
+  private hasAppliedUserBuild = false;
+  private lastTuneTriggerAt = 0;
+  private chaseReverseBlend = 1; // +1 behind car (fwd/stop), -1 in front (reverse)
 
   private mode: AppMode = 'garage';
   private isSoftwareGl: boolean;
@@ -116,6 +139,7 @@ export class ShowroomEngine {
   // Smoke & Flame FX pools
   private fxGroup = new THREE.Group();
   private smokePuffs: ToonSmokePuff[] = [];
+  private smokeMat: THREE.MeshToonMaterial | null = null;
   private flameCones: ToonFlameCone[] = [];
   private smokeSpawnAccum = 0;
   private driftSmokeAccum = 0;
@@ -147,6 +171,7 @@ export class ShowroomEngine {
   private resizeObserver: ResizeObserver;
   private tmpTipWorld = new THREE.Vector3();
   private tmpCenter = new THREE.Vector3();
+  private tmpFxVec = new THREE.Vector3();
   private chaseCamPos = new THREE.Vector3();
   private chaseLookAt = new THREE.Vector3();
 
@@ -160,6 +185,7 @@ export class ShowroomEngine {
   private mirrorQuadMat: THREE.MeshBasicMaterial;
   private mirrorCamPos = new THREE.Vector3();
   private mirrorLookAt = new THREE.Vector3();
+  private tmpClearColor = new THREE.Color();
   private containerWidth = 1;
   private containerHeight = 1;
 
@@ -211,12 +237,12 @@ export class ShowroomEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xcfd4da);
+    this.scene.background = new THREE.Color(0xe4ddd0);
 
-    this.camera = new THREE.PerspectiveCamera(this.getGarageFov(aspect), aspect, 0.1, 950);
+    this.camera = new THREE.PerspectiveCamera(this.getGarageFov(aspect), aspect, 0.03, 160);
     this.camera.position.copy(CAMERA_TARGETS.hero.pos);
     if (aspect < 1) {
-      const pull = Math.min(1.55, 0.92 / Math.max(aspect, 0.45) * 0.65 + 0.62);
+      const pull = Math.min(1.48, 0.88 / Math.max(aspect, 0.45) * 0.62 + 0.56);
       this.camera.position.sub(CAMERA_TARGETS.hero.target).multiplyScalar(pull).add(CAMERA_TARGETS.hero.target);
     }
 
@@ -226,10 +252,12 @@ export class ShowroomEngine {
     this.controls.enablePan = false;
     this.controls.rotateSpeed = isCoarsePointer ? 0.85 : 1.0;
     this.controls.zoomSpeed = isCoarsePointer ? 0.9 : 1.0;
-    this.controls.minDistance = 2.05;
-    this.controls.maxDistance = 10.5;
-    this.controls.minPolarAngle = 0.16;
-    this.controls.maxPolarAngle = Math.PI * 0.482;
+    this.controls.minDistance = 0.82;
+    this.controls.maxDistance = 2.95;
+    this.controls.minPolarAngle = 0.22;
+    this.controls.maxPolarAngle = Math.PI * 0.46;
+    this.controls.minAzimuthAngle = -1.35;
+    this.controls.maxAzimuthAngle = 1.35;
     this.controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_ROTATE,
@@ -248,20 +276,31 @@ export class ShowroomEngine {
 
     this.setupLighting();
 
-    this.studio = buildToonGarage();
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() ?? 4;
+    this.studio = buildToonGarage(maxAniso);
     this.scene.add(this.studio.group);
 
-    this.track = buildTestDriveTrack();
+    this.track = buildTestDriveTrack(maxAniso);
     this.track.group.visible = false;
+    this.activeArenaData = this.track.setArena('indoor');
+    this.physics.setArena(this.activeArenaData);
     this.scene.add(this.track.group);
 
     this.initToonFxPools();
     this.scene.add(this.fxGroup);
 
-    // Initialize Rear-View Mirror (Spion Belakang) render target & flipped quad
-    const rtW = isCoarsePointer ? 288 : 440;
-    const rtH = isCoarsePointer ? 90 : 128;
-    this.mirrorCamera = new THREE.PerspectiveCamera(48, rtW / rtH, 0.3, 620);
+    this.workbenchMechanic = buildWorkbenchMechanicRig();
+    this.scene.add(this.workbenchMechanic.group);
+
+    this.driverRig = buildFullBodyDriverRig();
+    this.driverRig.group.visible = false;
+    this.placeDriverForArena(this.activeArenaData);
+    this.scene.add(this.driverRig.group);
+
+    // Initialize Rear-View Mirror (Spion Belakang) render target & flipped quad (active on all devices!)
+    const rtW = this.isSoftwareGl || isCoarsePointer ? 256 : 420;
+    const rtH = this.isSoftwareGl || isCoarsePointer ? 76 : 120;
+    this.mirrorCamera = new THREE.PerspectiveCamera(52, rtW / rtH, 0.05, 90);
     this.mirrorTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -281,6 +320,7 @@ export class ShowroomEngine {
       map: this.mirrorTarget.texture,
       depthTest: false,
       depthWrite: false,
+      toneMapped: false,
     });
     this.mirrorScene.add(new THREE.Mesh(this.mirrorQuadGeo, this.mirrorQuadMat));
 
@@ -312,6 +352,8 @@ export class ShowroomEngine {
         return;
       }
       this.carRig = rig;
+      rig.setScaleMode('rc');
+      rig.root.rotation.set(0, WORKBENCH_CAR_ROT_Y, 0);
       this.scene.add(rig.root);
       rig.applyColor(this.currentConfig.color);
       rig.applyWheelColor(this.currentConfig.wheelColor);
@@ -337,8 +379,16 @@ export class ShowroomEngine {
   }
 
   private getDriveFov(aspect: number): number {
-    if (aspect >= 1) return 52;
-    return Math.min(72, 52 + (1 - aspect) * 32);
+    if (this.rcCamera === 'stand') {
+      const base = this.activeArenaData?.standCamFov ?? 54;
+      return aspect >= 1 ? base : Math.min(72, base + (1 - aspect) * 30);
+    }
+    if (this.rcCamera === 'topdown') {
+      return aspect >= 1 ? 46 : Math.min(62, 46 + (1 - aspect) * 24);
+    }
+    // Low chase camera
+    if (aspect >= 1) return 56;
+    return Math.min(74, 56 + (1 - aspect) * 30);
   }
 
   private handleClearInputs = () => {
@@ -365,20 +415,21 @@ export class ShowroomEngine {
   }
 
   private setupLighting() {
-    const ambient = new THREE.AmbientLight(0xffffff, 0.72);
+    const ambient = new THREE.AmbientLight(0xfffaf2, 0.68);
+    this.ambientLight = ambient;
     this.scene.add(ambient);
 
-    const hemi = new THREE.HemisphereLight(0xffffff, 0xcad0d8, 0.18);
+    const hemi = new THREE.HemisphereLight(0xfff8ee, 0x5c4f41, 0.24);
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight(0xffffff, 0.96);
-    dir.position.set(-5.2, 8.6, -4.4);
+    const dir = new THREE.DirectionalLight(0xfff2dc, 1.05);
+    dir.position.set(-0.95, 1.95, 1.15);
     if (!this.isSoftwareGl) {
       dir.castShadow = true;
       dir.shadow.mapSize.set(1024, 1024);
-      dir.shadow.camera.near = 1;
-      dir.shadow.camera.far = 36;
-      const d = 5.5;
+      dir.shadow.camera.near = 0.2;
+      dir.shadow.camera.far = 24;
+      const d = 1.65;
       dir.shadow.camera.left = -d;
       dir.shadow.camera.right = d;
       dir.shadow.camera.top = d;
@@ -389,11 +440,17 @@ export class ShowroomEngine {
     this.dirLight = dir;
     this.scene.add(dir);
     this.scene.add(dir.target);
+
+    // Warm desk lamp local accent inside the hobby workbench shade
+    this.deskLampLight = new THREE.PointLight(0xffdca0, 1.05, 4.5, 2);
+    this.deskLampLight.position.set(-0.56, 0.65, -0.22);
+    this.scene.add(this.deskLampLight);
   }
 
   private initToonFxPools() {
     const puffGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const puffMat = createToonMaterial(0xf7f9fb, { twoBand: true });
+    this.smokeMat = puffMat;
 
     for (let i = 0; i < 48; i++) {
       const m = new THREE.Mesh(puffGeo, puffMat);
@@ -429,6 +486,7 @@ export class ShowroomEngine {
         mesh: cone,
         life: 0,
         maxLife: 0.16,
+        baseScale: RC_SCALE_FACTOR,
       });
     }
   }
@@ -455,6 +513,15 @@ export class ShowroomEngine {
       if (code === 'KeyR') {
         this.resetDrivePosition();
       }
+      if (code === 'KeyC') {
+        this.cycleRcCamera();
+      }
+      if (code === 'KeyG') {
+        this.toggleGyro();
+      }
+      if (code === 'KeyP') {
+        this.triggerPitRepair();
+      }
     }
   };
 
@@ -467,6 +534,56 @@ export class ShowroomEngine {
     if (code === 'Space') this.keyInputs.handbrake = false;
   };
 
+  private placeDriverForArena(data: RcArenaData) {
+    this.driverRig.setPlacement(data.driverPos.x, data.driverPos.z, data.driverPos.rotY);
+  }
+
+  private emitTelemetry() {
+    this.callbacks.onTelemetry?.({
+      ...this.physics.getTelemetry(),
+      pitActive: this.driverRig.mode === 'pit',
+    });
+  }
+
+  private applyArenaEnvironment(data: RcArenaData) {
+    this.scene.background = new THREE.Color(data.bgColor);
+    this.scene.fog = new THREE.Fog(data.fogColor, data.fogNear, data.fogFar);
+    this.ambientLight.intensity = data.ambientIntensity;
+    this.dirLight.intensity = data.dirIntensity;
+    if (this.smokeMat) {
+      this.smokeMat.color.setHex(data.dustColor);
+    }
+  }
+
+  private snapDriveCamera() {
+    this.chaseReverseBlend = 1;
+    if (this.rcCamera === 'stand') {
+      this.chaseCamPos.copy(this.activeArenaData.standCamPos);
+      this.chaseLookAt.copy(this.activeArenaData.standCamLookAt);
+    } else if (this.rcCamera === 'topdown') {
+      const pull = this.camera.aspect < 1 ? 2.6 : 0;
+      this.chaseCamPos.set(this.physics.x, 8.8 + pull, this.physics.z + 6.4 + pull * 0.6);
+      this.chaseLookAt.set(this.physics.x, 0.2, this.physics.z);
+    } else {
+      const dist = this.camera.aspect < 1 ? 2.8 : 2.55;
+      const height = this.camera.aspect < 1 ? 1.08 : 1.0;
+      const fwdX = -Math.sin(this.physics.heading);
+      const fwdZ = -Math.cos(this.physics.heading);
+      this.chaseCamPos.set(
+        this.physics.x - fwdX * dist,
+        height,
+        this.physics.z - fwdZ * dist
+      );
+      this.chaseLookAt.set(
+        this.physics.x + fwdX * 1.15,
+        0.24,
+        this.physics.z + fwdZ * 1.15
+      );
+    }
+    this.camera.position.copy(this.chaseCamPos);
+    this.camera.lookAt(this.chaseLookAt);
+  }
+
   public setMode(nextMode: AppMode) {
     if (this.mode === nextMode) return;
     this.mode = nextMode;
@@ -477,30 +594,29 @@ export class ShowroomEngine {
     if (nextMode === 'drive') {
       this.studio.group.visible = false;
       this.track.group.visible = true;
-      this.scene.background = new THREE.Color(0x9ecdf8);
-      this.scene.fog = new THREE.Fog(0x9ecdf8, 240, 780);
+      this.activeArenaData = this.track.setArena(this.activeArena);
+      this.physics.setArena(this.activeArenaData);
+      this.physics.rcCamera = this.rcCamera;
+      this.applyArenaEnvironment(this.activeArenaData);
+
       this.controls.enabled = false;
+      this.deskLampLight.intensity = 0;
+      this.dirLight.color.setHex(0xffffff);
       this.camera.fov = this.getDriveFov(this.camera.aspect);
       this.camera.updateProjectionMatrix();
 
-      this.physics.reset();
       if (this.carRig) {
-        this.carRig.root.position.set(0, 0, 0);
-        this.carRig.root.rotation.set(0, 0, 0);
+        this.carRig.setScaleMode('rc');
+        this.carRig.root.position.set(this.physics.x, 0.40, this.physics.z);
+        this.carRig.root.rotation.set(0, this.physics.heading, 0);
         this.carRig.bodyGroup.position.x = 0;
         this.carRig.setDriveMotion(0, 0, 0, 0);
       }
 
-      // Snap chase cam behind S15 instantly (wider pull-back on portrait phones)
-      const portraitPull = this.camera.aspect < 1 ? 1.45 : 0;
-      this.camera.position.set(0, 2.55 + portraitPull * 0.45, 6.2 + portraitPull);
-      this.chaseCamPos.copy(this.camera.position);
-      this.chaseLookAt.set(0, 0.85, -1.5);
-      this.camera.lookAt(this.chaseLookAt);
+      this.snapDriveCamera();
 
-      // Shadow frustum widens slightly for outdoor road clarity
       if (!this.isSoftwareGl) {
-        const d = 12;
+        const d = 8.5;
         this.dirLight.shadow.camera.left = -d;
         this.dirLight.shadow.camera.right = d;
         this.dirLight.shadow.camera.top = d;
@@ -510,32 +626,46 @@ export class ShowroomEngine {
 
       this.audio.unlock();
       this.audio.startDrivingLoop(this.currentSpec);
-      this.callbacks.onTelemetry?.(this.physics.getTelemetry());
+
+      this.workbenchMechanic.cancel();
+      this.placeDriverForArena(this.activeArenaData);
+      this.driverRig.group.visible = true;
+      this.driverRig.playDrop(this.physics.x, this.physics.z, this.physics.heading);
+
+      this.emitTelemetry();
     } else {
       this.audio.stopDrivingLoop();
+      this.workbenchMechanic.cancel();
+      this.driverRig.cancel();
+      this.driverRig.group.visible = false;
       this.track.group.visible = false;
       this.studio.group.visible = true;
-      this.scene.background = new THREE.Color(0xcfd4da);
+      this.scene.background = new THREE.Color(0xe4ddd0);
       this.scene.fog = null;
+      this.ambientLight.intensity = 0.68;
+      this.dirLight.intensity = 1.05;
+      this.dirLight.color.setHex(0xfff2dc);
+      this.deskLampLight.intensity = 1.05;
+      if (this.smokeMat) this.smokeMat.color.setHex(0xf7f9fb);
       this.controls.enabled = true;
       this.camera.fov = this.getGarageFov(this.camera.aspect);
       this.camera.updateProjectionMatrix();
 
-      // Clear held inputs
       this.handleClearInputs();
 
       if (this.carRig) {
+        this.carRig.setScaleMode('rc');
         this.carRig.root.position.set(0, 0, 0);
-        this.carRig.root.rotation.set(0, 0, 0);
+        this.carRig.root.rotation.set(0, WORKBENCH_CAR_ROT_Y, 0);
         this.carRig.bodyGroup.position.x = 0;
         this.carRig.setDriveMotion(0, 0, 0, 0);
         this.carRig.applyFitment(this.currentConfig);
       }
 
-      this.dirLight.position.set(-5.2, 8.6, -4.4);
+      this.dirLight.position.set(-0.95, 1.95, 1.15);
       this.dirLight.target.position.set(0, 0, 0);
       if (!this.isSoftwareGl) {
-        const d = 5.5;
+        const d = 1.65;
         this.dirLight.shadow.camera.left = -d;
         this.dirLight.shadow.camera.right = d;
         this.dirLight.shadow.camera.top = d;
@@ -549,6 +679,64 @@ export class ShowroomEngine {
       }
       this.controls.target.copy(CAMERA_TARGETS.hero.target);
       this.controls.update();
+    }
+  }
+
+  public setArena(arena: RcArenaId) {
+    if (this.activeArena === arena && this.mode === 'drive') return;
+    this.activeArena = arena;
+    this.activeArenaData = this.track.setArena(arena);
+    this.physics.setArena(this.activeArenaData);
+    this.physics.rcCamera = this.rcCamera;
+    this.clearFx();
+
+    if (this.mode === 'drive') {
+      this.applyArenaEnvironment(this.activeArenaData);
+      this.camera.fov = this.getDriveFov(this.camera.aspect);
+      this.camera.updateProjectionMatrix();
+      this.placeDriverForArena(this.activeArenaData);
+      this.driverRig.group.visible = true;
+      this.driverRig.playDrop(this.physics.x, this.physics.z, this.physics.heading);
+      if (this.carRig) {
+        this.carRig.setScaleMode('rc');
+        this.carRig.root.position.set(this.physics.x, 0.40, this.physics.z);
+        this.carRig.root.rotation.set(0, this.physics.heading, 0);
+        this.carRig.setDriveMotion(0, 0, 0, 0);
+      }
+      this.snapDriveCamera();
+      this.emitTelemetry();
+    }
+  }
+
+  public setRcCamera(cam: RcCameraId) {
+    this.rcCamera = cam;
+    this.physics.rcCamera = cam;
+    if (this.mode === 'drive') {
+      this.camera.fov = this.getDriveFov(this.camera.aspect);
+      this.camera.updateProjectionMatrix();
+      this.callbacks.onTelemetry?.(this.physics.getTelemetry());
+    }
+  }
+
+  public cycleRcCamera(): RcCameraId {
+    const order: RcCameraId[] = ['stand', 'topdown', 'chase'];
+    const next = order[(order.indexOf(this.rcCamera) + 1) % order.length];
+    this.setRcCamera(next);
+    return next;
+  }
+
+  public toggleGyro(): boolean {
+    const next = this.physics.toggleGyro();
+    if (this.mode === 'drive') {
+      this.callbacks.onTelemetry?.(this.physics.getTelemetry());
+    }
+    return next;
+  }
+
+  public setGyro(enabled: boolean) {
+    this.physics.setGyro(enabled);
+    if (this.mode === 'drive') {
+      this.callbacks.onTelemetry?.(this.physics.getTelemetry());
     }
   }
 
@@ -572,13 +760,24 @@ export class ShowroomEngine {
   }
 
   public resetDrivePosition() {
-    this.physics.reset();
+    this.physics.reset(false);
+    this.driverRig.playDrop(this.physics.x, this.physics.z, this.physics.heading);
     if (this.carRig) {
-      this.carRig.root.position.set(0, 0, 0);
-      this.carRig.root.rotation.set(0, 0, 0);
+      this.carRig.root.position.set(this.physics.x, 0.40, this.physics.z);
+      this.carRig.root.rotation.set(0, this.physics.heading, 0);
       this.carRig.setDriveMotion(0, 0, 0, 0);
     }
+    this.snapDriveCamera();
     this.clearFx();
+    this.emitTelemetry();
+  }
+
+  public triggerPitRepair() {
+    if (this.mode !== 'drive') return;
+    if (this.driverRig.mode === 'drop' || this.driverRig.mode === 'pit') return;
+    this.audio.unlock();
+    this.driverRig.playPit(this.physics.x, this.physics.z, this.physics.heading);
+    this.emitTelemetry();
   }
 
   public setTouchInput(partial: Partial<DriveInputs>) {
@@ -593,6 +792,34 @@ export class ShowroomEngine {
   }
 
   public applyBuild(cfg: BuildConfig) {
+    const prev = this.currentConfig;
+    let tunePart: TunePartKind | null = null;
+    let isSliderOnly = false;
+
+    if (this.mode === 'garage' && this.hasAppliedUserBuild && this.carRig) {
+      if (cfg.rimDesign !== prev.rimDesign || cfg.wheelColor !== prev.wheelColor) {
+        tunePart = 'wheel';
+      } else if (
+        cfg.rideHeightMm !== prev.rideHeightMm ||
+        cfg.camberDeg !== prev.camberDeg ||
+        cfg.wheelOffsetMm !== prev.wheelOffsetMm
+      ) {
+        tunePart = 'wheel';
+        isSliderOnly = true;
+      } else if (cfg.wing !== prev.wing) {
+        tunePart = 'wing';
+      } else if (cfg.color !== prev.color || cfg.banner !== prev.banner) {
+        tunePart = 'paint';
+      } else if (
+        cfg.bodyKit !== prev.bodyKit ||
+        cfg.hood !== prev.hood ||
+        cfg.roofSpoiler !== prev.roofSpoiler ||
+        cfg.exhaust !== prev.exhaust
+      ) {
+        tunePart = 'body';
+      }
+    }
+
     this.currentConfig = { ...cfg };
     this.currentSpec = this.findSpec(cfg.carId);
     if (this.carRig) {
@@ -600,6 +827,17 @@ export class ShowroomEngine {
       this.carRig.applyWheelColor(this.currentConfig.wheelColor);
       this.carRig.applyParts(this.currentConfig);
       this.carRig.applyFitment(this.currentConfig);
+
+      if (tunePart) {
+        const now = performance.now();
+        const minGap = isSliderOnly ? 480 : 0;
+        if (!isSliderOnly || this.workbenchMechanic.mode === 'idle' || now - this.lastTuneTriggerAt > minGap) {
+          this.lastTuneTriggerAt = now;
+          this.audio.unlock();
+          this.workbenchMechanic.playTune(tunePart);
+        }
+      }
+      this.hasAppliedUserBuild = true;
     }
   }
 
@@ -661,26 +899,25 @@ export class ShowroomEngine {
   private spawnSmokePuff() {
     if (!this.carRig) return;
     const tips = this.carRig.exhaustTipPositions;
-    const offset = this.carRig.bodyGroup.position;
+    const s = this.carRig.rcScale || RC_SCALE_FACTOR;
+    const q = this.carRig.root.quaternion;
 
     for (const tip of tips) {
       const puff = this.smokePuffs.find((p) => p.life <= 0);
       if (!puff) return;
-      this.tmpTipWorld.copy(tip).add(offset);
+      this.tmpTipWorld.copy(tip);
+      this.carRig.bodyGroup.localToWorld(this.tmpTipWorld);
 
       puff.life = 0.58 + Math.random() * 0.32;
       puff.maxLife = puff.life;
-      puff.startScale = 0.42 + Math.random() * 0.18;
-      puff.mesh.position.set(
-        this.tmpTipWorld.x + (Math.random() - 0.5) * 0.05,
-        this.tmpTipWorld.y + 0.02,
-        this.tmpTipWorld.z + 0.08
-      );
+      puff.startScale = (0.42 + Math.random() * 0.18) * s;
+      this.tmpFxVec.set((Math.random() - 0.5) * 0.05 * s, 0.02 * s, 0.08 * s).applyQuaternion(q);
+      puff.mesh.position.copy(this.tmpTipWorld).add(this.tmpFxVec);
       puff.vel.set(
-        (Math.random() - 0.5) * 0.42,
-        0.55 + Math.random() * 0.45,
-        1.45 + Math.random() * 1.15
-      );
+        (Math.random() - 0.5) * 0.42 * s,
+        (0.55 + Math.random() * 0.45) * s,
+        (1.45 + Math.random() * 1.15) * s
+      ).applyQuaternion(q);
       puff.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       puff.mesh.scale.setScalar(puff.startScale);
       puff.mesh.visible = true;
@@ -689,6 +926,7 @@ export class ShowroomEngine {
 
   private spawnDriftSmoke(intensity: number) {
     if (!this.carRig) return;
+    const s = this.carRig.rcScale;
     for (const localTire of this.carRig.rearTireLocalPositions) {
       const puff = this.smokePuffs.find((p) => p.life <= 0);
       if (!puff) return;
@@ -696,18 +934,18 @@ export class ShowroomEngine {
       this.tmpTipWorld.copy(localTire);
       this.carRig.root.localToWorld(this.tmpTipWorld);
 
-      puff.life = 0.52 + Math.random() * 0.42;
+      puff.life = 0.48 + Math.random() * 0.36;
       puff.maxLife = puff.life;
-      puff.startScale = (0.65 + intensity * 0.65) * (0.85 + Math.random() * 0.3);
+      puff.startScale = (0.55 + intensity * 0.55) * s * (0.85 + Math.random() * 0.3);
       puff.mesh.position.set(
-        this.tmpTipWorld.x + (Math.random() - 0.5) * 0.18,
-        0.16 + Math.random() * 0.08,
-        this.tmpTipWorld.z + (Math.random() - 0.5) * 0.18
+        this.tmpTipWorld.x + (Math.random() - 0.5) * 0.06,
+        0.045 + Math.random() * 0.03,
+        this.tmpTipWorld.z + (Math.random() - 0.5) * 0.06
       );
       puff.vel.set(
-        (Math.random() - 0.5) * 0.9,
-        0.55 + Math.random() * 0.55,
-        (Math.random() - 0.5) * 0.9
+        (Math.random() - 0.5) * 0.28,
+        0.22 + Math.random() * 0.18,
+        (Math.random() - 0.5) * 0.28
       );
       puff.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       puff.mesh.scale.setScalar(puff.startScale);
@@ -716,17 +954,23 @@ export class ShowroomEngine {
   }
 
   private spawnFlamePop() {
-    if (!this.carRig) return;
-    const tips = this.carRig.exhaustTipPositions;
-    const offset = this.carRig.bodyGroup.position;
+    const carRig = this.carRig;
+    if (!carRig) return;
+    const tips = carRig.exhaustTipPositions;
+    const s = carRig.rcScale || RC_SCALE_FACTOR;
+    const q = carRig.root.quaternion;
 
     tips.forEach((tip, i) => {
       const cone = this.flameCones[i % this.flameCones.length];
-      this.tmpTipWorld.copy(tip).add(offset);
+      this.tmpTipWorld.copy(tip);
+      carRig.bodyGroup.localToWorld(this.tmpTipWorld);
+      this.tmpFxVec.set(0, 0, 0.2 * s).applyQuaternion(q);
       cone.life = 0.13 + Math.random() * 0.05;
       cone.maxLife = cone.life;
-      cone.mesh.position.set(this.tmpTipWorld.x, this.tmpTipWorld.y, this.tmpTipWorld.z + 0.2);
-      cone.mesh.scale.set(1, 1, 0.8 + Math.random() * 0.55);
+      cone.baseScale = s;
+      cone.mesh.position.copy(this.tmpTipWorld).add(this.tmpFxVec);
+      cone.mesh.quaternion.copy(q);
+      cone.mesh.scale.set(s, s, (0.8 + Math.random() * 0.55) * s);
       cone.mesh.visible = true;
     });
   }
@@ -744,7 +988,7 @@ export class ShowroomEngine {
         norm > 0.25
           ? THREE.MathUtils.lerp(p.startScale, p.startScale * 2.4, 1 - (norm - 0.25) / 0.75)
           : p.startScale * 2.4 * (norm / 0.25);
-      p.mesh.scale.setScalar(Math.max(0.01, s));
+      p.mesh.scale.setScalar(Math.max(0.003, s));
       p.mesh.rotation.y += dt * 1.4;
     }
 
@@ -753,7 +997,8 @@ export class ShowroomEngine {
       f.life -= dt;
       if (f.life <= 0) { f.mesh.visible = false; continue; }
       const norm = f.life / f.maxLife;
-      f.mesh.scale.set(0.75 + norm * 0.45, 0.75 + norm * 0.45, 0.6 + norm * 0.8);
+      const bs = f.baseScale;
+      f.mesh.scale.set((0.75 + norm * 0.45) * bs, (0.75 + norm * 0.45) * bs, (0.6 + norm * 0.8) * bs);
     }
   }
 
@@ -794,7 +1039,7 @@ export class ShowroomEngine {
   }
 
   private updateDriveMode(dt: number) {
-    const merged: DriveInputs = {
+    const rawInputs: DriveInputs = {
       throttle: this.keyInputs.throttle || this.touchInputs.throttle,
       brake: this.keyInputs.brake || this.touchInputs.brake,
       left: this.keyInputs.left || this.touchInputs.left,
@@ -802,33 +1047,75 @@ export class ShowroomEngine {
       handbrake: this.keyInputs.handbrake || this.touchInputs.handbrake,
     };
 
-    this.physics.step(dt, merged, this.currentSpec);
+    const actionLocked = this.driverRig.mode === 'drop' || this.driverRig.mode === 'pit';
+    const merged: DriveInputs = actionLocked
+      ? { throttle: false, brake: false, left: false, right: false, handbrake: false }
+      : rawInputs;
 
-    if (this.carRig) {
-      this.carRig.root.position.set(this.physics.x, 0, this.physics.z);
-      this.carRig.root.rotation.y = this.physics.heading;
-      this.carRig.setDriveMotion(
-        this.physics.steerAngle,
-        this.physics.wheelSpin,
-        this.physics.pitch,
-        this.physics.roll
-      );
-    }
-
-    // Track light follows car so shadows stay crisp across whole 160m arena!
-    this.dirLight.position.set(this.physics.x - 10, 14, this.physics.z - 8);
-    this.dirLight.target.position.set(this.physics.x, 0, this.physics.z);
-
-    // Tire smoke when drifting or holding handbrake
-    if (this.physics.slipAmount > 0.22) {
-      this.driftSmokeAccum += dt;
-      if (this.driftSmokeAccum >= 0.045) {
-        this.driftSmokeAccum = 0;
-        this.spawnDriftSmoke(this.physics.slipAmount);
+    if (actionLocked) {
+      if (this.driverRig.mode === 'drop') {
+        this.physics.vx = 0;
+        this.physics.vz = 0;
+        this.physics.yawRate = 0;
+      } else {
+        const stopDamp = Math.exp(-9.0 * dt);
+        this.physics.vx *= stopDamp;
+        this.physics.vz *= stopDamp;
+        this.physics.yawRate *= stopDamp;
       }
     }
 
-    // Continuous 5-layer JDM RPM audio, turbo spool/BOV, tire screech & wind rush
+    this.physics.step(dt, merged, this.currentSpec);
+
+    const throttleAmt = merged.throttle ? 1 : merged.brake ? -0.6 : 0;
+    const drvOut = this.driverRig.update(
+      dt,
+      this.elapsed,
+      this.physics.x,
+      this.physics.z,
+      throttleAmt,
+      this.physics.steerAngle,
+      this.physics.slipAmount
+    );
+    if (drvOut.soundCue !== 'none') {
+      this.audio.playToolSound(drvOut.soundCue);
+    }
+
+    if (this.carRig) {
+      const rcScale = this.carRig.rcScale || RC_SCALE_FACTOR;
+      this.carRig.root.position.set(
+        this.physics.x + drvOut.carOffsetX,
+        drvOut.carLiftY,
+        this.physics.z + drvOut.carOffsetZ
+      );
+      this.carRig.root.rotation.y = this.physics.heading;
+      this.carRig.bodyGroup.position.y =
+        this.currentConfig.rideHeightMm / 1000 + drvOut.carBodyBounceY / rcScale;
+      this.carRig.setDriveMotion(
+        this.physics.steerAngle,
+        this.physics.wheelSpin,
+        this.physics.pitch + drvOut.carBodyPitch,
+        this.physics.roll + drvOut.carBodyRoll
+      );
+    }
+
+    // Track clipping zone glow feedback
+    this.track.setClippingHighlight(this.physics.activeClipZoneIndex);
+
+    // Track directional key light closely around the 1.334m RC car for crisp cel shadows!
+    this.dirLight.position.set(this.physics.x - 4.2, 7.6, this.physics.z - 3.6);
+    this.dirLight.target.position.set(this.physics.x, 0, this.physics.z);
+
+    // Tire smoke / floor dust when drifting or holding handbrake
+    if (this.physics.slipAmount > 0.22) {
+      this.driftSmokeAccum += dt;
+      if (this.driftSmokeAccum >= 0.05) {
+        this.driftSmokeAccum = 0;
+        this.spawnDriftSmoke(this.physics.slipAmount * 0.85);
+      }
+    }
+
+    // Single-voice JDM motor/turbo spool + BOV + tire screech
     this.audio.updateDrivingEngine(
       this.physics.rpm,
       merged.throttle,
@@ -840,38 +1127,75 @@ export class ShowroomEngine {
       this.currentSpec
     );
 
-    // Dynamic Chase Camera (zooms out gently at high speed & follows drift angle!)
-    const speedZoom = Math.min(1.65, this.physics.speedKmh / 115);
-    const camHeading =
-      this.physics.speedKmh > 12
-        ? Math.atan2(-this.physics.vx, -this.physics.vz) * 0.35 + this.physics.heading * 0.65
-        : this.physics.heading;
+    // Ensure OrbitControls stays strictly disabled while driving
+    this.controls.enabled = false;
 
-    const portraitExtra = this.camera.aspect < 1 ? 1.4 : 0;
-    const behindDist = 6.15 + speedZoom + portraitExtra;
-    const targetCamX = this.physics.x + Math.sin(camHeading) * behindDist;
-    const targetCamZ = this.physics.z + Math.cos(camHeading) * behindDist;
-    const targetCamY = 2.42 + speedZoom * 0.35 + portraitExtra * 0.32;
+    // 3 Dedicated RC Car Camera Modes (tuned for exact 1 unit = 1m & 1.334m RC car!)
+    if (this.rcCamera === 'stand') {
+      // RC Stand View: fixed elevated vantage, smooth lookAt tracking the 1.334m S15
+      const posAlpha = 1 - Math.exp(-5.0 * dt);
+      const lookAlpha = 1 - Math.exp(-6.5 * dt);
+      this.chaseCamPos.lerp(this.activeArenaData.standCamPos, posAlpha);
+      this.camera.position.copy(this.chaseCamPos);
+      this.chaseLookAt.lerp(
+        this.tmpCenter.set(this.physics.x * 0.65 + this.activeArenaData.driverPos.x * 0.35, 0.45, this.physics.z * 0.72),
+        lookAlpha
+      );
+      this.camera.lookAt(this.chaseLookAt);
+    } else if (this.rcCamera === 'topdown') {
+      // Top-Down / Isometric precision drift view scaled to 3:10 arena
+      const pull = this.camera.aspect < 1 ? 2.6 : 0;
+      const targetPos = this.tmpCenter.set(
+        this.physics.x,
+        8.8 + pull,
+        this.physics.z + 6.4 + pull * 0.6
+      );
+      const alpha = 1 - Math.exp(-5.5 * dt);
+      this.chaseCamPos.lerp(targetPos, alpha);
+      this.camera.position.copy(this.chaseCamPos);
+      this.chaseLookAt.lerp(
+        this.tmpTipWorld.set(this.physics.x, 0.18, this.physics.z),
+        1 - Math.exp(-7.5 * dt)
+      );
+      this.camera.lookAt(this.chaseLookAt);
+    } else {
+      // CAM: CHASE — strictly locked straight behind car heading (zero sideways drift swing!)
+      // Smoothly flips to front of car looking straight back when reversing (Gear R / speed < -0.2).
+      const isReversing = this.physics.gear === -1 || this.physics.forwardSpeed < -0.2;
+      const targetFlipSign = isReversing ? -1 : 1;
+      this.chaseReverseBlend += (targetFlipSign - this.chaseReverseBlend) * (1 - Math.exp(-5.0 * dt));
 
-    const alpha = 1 - Math.exp(-6.2 * dt);
-    this.chaseCamPos.x = THREE.MathUtils.lerp(this.chaseCamPos.x, targetCamX, alpha);
-    this.chaseCamPos.y = THREE.MathUtils.lerp(this.chaseCamPos.y, targetCamY, alpha);
-    this.chaseCamPos.z = THREE.MathUtils.lerp(this.chaseCamPos.z, targetCamZ, alpha);
-    this.camera.position.copy(this.chaseCamPos);
+      // GLB car faces local -Z → forward vector = (-sin(h), 0, -cos(h))
+      const fwdX = -Math.sin(this.physics.heading);
+      const fwdZ = -Math.cos(this.physics.heading);
 
-    const lookFwdX = -Math.sin(this.physics.heading) * 2.1;
-    const lookFwdZ = -Math.cos(this.physics.heading) * 2.1;
-    this.chaseLookAt.lerp(
-      this.tmpCenter.set(this.physics.x + lookFwdX, 0.85, this.physics.z + lookFwdZ),
-      1 - Math.exp(-9 * dt)
-    );
-    this.camera.lookAt(this.chaseLookAt);
+      const dist = this.camera.aspect < 1 ? 2.8 : 2.55; // exact 2.4–2.8 unit behind range
+      const height = this.camera.aspect < 1 ? 1.08 : 1.0; // exact 0.9–1.1 unit height range
+
+      const targetCamX = this.physics.x - fwdX * dist * this.chaseReverseBlend;
+      const targetCamZ = this.physics.z - fwdZ * dist * this.chaseReverseBlend;
+      const targetCamY = height;
+
+      const alpha = 1 - Math.exp(-14.0 * dt);
+      this.chaseCamPos.x = THREE.MathUtils.lerp(this.chaseCamPos.x, targetCamX, alpha);
+      this.chaseCamPos.y = THREE.MathUtils.lerp(this.chaseCamPos.y, targetCamY, alpha);
+      this.chaseCamPos.z = THREE.MathUtils.lerp(this.chaseCamPos.z, targetCamZ, alpha);
+      this.camera.position.copy(this.chaseCamPos);
+
+      const lookAheadDist = 1.15 * this.chaseReverseBlend;
+      this.chaseLookAt.set(
+        this.physics.x + fwdX * lookAheadDist,
+        0.24,
+        this.physics.z + fwdZ * lookAheadDist
+      );
+      this.camera.lookAt(this.chaseLookAt);
+    }
 
     // Send throttled HUD telemetry (~20 Hz)
     this.telemetryAccum += dt;
     if (this.telemetryAccum >= 0.05) {
       this.telemetryAccum = 0;
-      this.callbacks.onTelemetry?.(this.physics.getTelemetry());
+      this.emitTelemetry();
     }
   }
 
@@ -881,28 +1205,29 @@ export class ShowroomEngine {
       this.camera.position.lerp(this.goalPos, alpha);
       this.controls.target.lerp(this.goalTarget, alpha);
       if (
-        this.camera.position.distanceTo(this.goalPos) < 0.015 &&
-        this.controls.target.distanceTo(this.goalTarget) < 0.015
+        this.camera.position.distanceTo(this.goalPos) < 0.005 &&
+        this.controls.target.distanceTo(this.goalTarget) < 0.005
       ) {
         this.camera.position.copy(this.goalPos);
         this.controls.target.copy(this.goalTarget);
         this.transitionActive = false;
       }
     } else if (this.autoShowcase) {
-      this.showcaseAngle += dt * 0.22;
-      const radius = 5.35;
-      this.controls.target.lerp(this.tmpCenter.set(0, 0.56, 0), 1 - Math.exp(-4 * dt));
-      this.camera.position.x = Math.sin(this.showcaseAngle) * radius;
-      this.camera.position.z = Math.cos(this.showcaseAngle) * radius;
+      this.showcaseAngle += dt * 0.34;
+      const swayAz = Math.sin(this.showcaseAngle) * 1.08;
+      const radius = 1.98;
+      this.controls.target.lerp(this.tmpCenter.set(0, 0.16, -0.02), 1 - Math.exp(-4 * dt));
+      this.camera.position.x = Math.sin(swayAz) * radius;
+      this.camera.position.z = Math.cos(swayAz) * radius;
       this.camera.position.y = THREE.MathUtils.lerp(
         this.camera.position.y,
-        1.48,
+        0.64,
         1 - Math.exp(-3 * dt)
       );
     }
 
     this.controls.update();
-    if (this.camera.position.y < 0.22) this.camera.position.y = 0.22;
+    if (this.camera.position.y < 0.09) this.camera.position.y = 0.09;
   }
 
   private handleResize() {
@@ -932,21 +1257,22 @@ export class ShowroomEngine {
   };
 
   private renderRearViewMirror() {
-    if (!this.mirrorElement || !this.carRig || this.isSoftwareGl) return;
+    if (!this.mirrorElement || !this.carRig || this.rcCamera === 'topdown') return;
     const rect = this.mirrorElement.getBoundingClientRect();
     if (rect.width < 16 || rect.height < 12) return;
 
+    // GLB faces -Z → straight backward vector is (+sin(h), +cos(h))
     const backX = Math.sin(this.physics.heading);
     const backZ = Math.cos(this.physics.heading);
     this.mirrorCamPos.set(
-      this.physics.x + backX * 1.15,
-      1.54,
-      this.physics.z + backZ * 1.15
+      this.physics.x + backX * 0.72,
+      0.46,
+      this.physics.z + backZ * 0.72
     );
     this.mirrorLookAt.set(
-      this.physics.x + backX * 32,
-      1.2,
-      this.physics.z + backZ * 32
+      this.physics.x + backX * 14,
+      0.34,
+      this.physics.z + backZ * 14
     );
 
     const mirrorAspect = rect.width / rect.height;
@@ -957,11 +1283,17 @@ export class ShowroomEngine {
     this.mirrorCamera.position.copy(this.mirrorCamPos);
     this.mirrorCamera.lookAt(this.mirrorLookAt);
 
-    // 1. Render scene rearward into compact mirror WebGLRenderTarget
+    // 1. Render scene rearward into compact mirror WebGLRenderTarget (always clears with scene bg!)
+    this.renderer.getClearColor(this.tmpClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
+    if (this.scene.background instanceof THREE.Color) {
+      this.renderer.setClearColor(this.scene.background, 1);
+    }
     this.renderer.setRenderTarget(this.mirrorTarget);
-    this.renderer.clear();
+    this.renderer.clear(true, true, false);
     this.renderer.render(this.scene, this.mirrorCamera);
     this.renderer.setRenderTarget(null);
+    this.renderer.setClearColor(this.tmpClearColor, prevClearAlpha);
 
     // 2. Blit horizontally mirrored quad onto exact screen bezel rectangle
     const x = Math.round(rect.left);
@@ -993,6 +1325,17 @@ export class ShowroomEngine {
     } else {
       this.updateGarageCamera(dt);
       this.updateRev(dt);
+      const mechOut = this.workbenchMechanic.update(dt);
+      if (mechOut.soundCue !== 'none') {
+        this.audio.playToolSound(mechOut.soundCue);
+      }
+      if (this.carRig && this.revTimer <= 0) {
+        const rcScale = this.carRig.rcScale || RC_SCALE_FACTOR;
+        this.carRig.bodyGroup.position.y =
+          this.currentConfig.rideHeightMm / 1000 + mechOut.carBodyBounceY / rcScale;
+        this.carRig.bodyGroup.rotation.x = mechOut.carBodyPitch;
+        this.carRig.bodyGroup.rotation.z = mechOut.carBodyRoll;
+      }
     }
     this.updateFx(dt);
 
@@ -1066,6 +1409,8 @@ export class ShowroomEngine {
     }
     this.studio.dispose();
     this.track.dispose();
+    this.workbenchMechanic.dispose();
+    this.driverRig.dispose();
     this.audio.dispose();
     this.renderer.dispose();
 

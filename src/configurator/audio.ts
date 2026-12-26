@@ -537,6 +537,51 @@ export class EngineRevAudio {
     }, 840);
   }
 
+  public playToolSound(kind: 'click' | 'ratchet' | 'land') {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterBus || !this.whiteBuf) return;
+    const now = ctx.currentTime;
+
+    if (kind === 'land') {
+      // Soft rubber-tire thump on floor/carpet
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(118, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      osc.connect(g);
+      g.connect(this.masterBus);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      return;
+    }
+
+    // Crisp metallic click / miniature RC hex ratchet burst
+    const count = kind === 'ratchet' ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      const t = now + i * 0.048;
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(kind === 'ratchet' ? 2600 + i * 320 : 1950, t);
+      bp.Q.value = 5.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(kind === 'ratchet' ? 0.11 : 0.12, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterBus);
+      src.start(t);
+      src.stop(t + 0.042);
+    }
+  }
+
   public dispose() {
     this.cancelPendingRev();
     this.stopDrivingLoop();
